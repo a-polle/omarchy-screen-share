@@ -221,7 +221,7 @@ toggle() {
     preflight "$machine"
     systemd-run --user --collect --quiet --unit="$unit" \
       --description="Omarchy screen ($mode) on $machine" \
-      --property=TimeoutStopSec=8 \
+      --property=KillMode=mixed --property=TimeoutStopSec=10 \
       -- "$SELF" run "$mode" "$machine" ||
       fail "$(text screen.failed "Could not start the screen on %1" "$machine")"
   fi
@@ -257,16 +257,27 @@ run() {
     -- "$machine" sh -c "'$REMOTE_SCRIPT'" omarchy-screen "$mode" "$name" <&5 >&6 2>"$errors" &
   ssh_pid=$!
 
-  trap 'stopped=1; kill "$ssh_pid" 2>/dev/null' TERM INT HUP
+  trap 'stopped=1' TERM INT HUP
   wait "$ssh_pid"
   status=$?
-  if (( stopped )); then
-    wait "$ssh_pid" 2>/dev/null
-  fi
 
-  # The server ends when its stdin does, and removes its output on the way.
+  # Both ends stop by the stream ending, the server removing its output on the
+  # way. On a stop the server goes first: ssh passes the end of the stream on,
+  # the window there closes, and ssh returns by itself. An ssh that is cut
+  # instead can leave that window up for many seconds.
+  if (( stopped )); then
+    kill "$server_pid" 2>/dev/null
+  fi
   exec 5<&- 6>&-
   eval "exec $server_out<&- $server_in>&-" 2>/dev/null
+  if (( stopped )); then
+    for _ in {1..40}; do
+      kill -0 "$ssh_pid" 2>/dev/null || break
+      sleep 0.1
+    done
+    kill "$ssh_pid" 2>/dev/null
+    wait "$ssh_pid" 2>/dev/null
+  fi
   for _ in {1..50}; do
     kill -0 "$server_pid" 2>/dev/null || break
     sleep 0.1

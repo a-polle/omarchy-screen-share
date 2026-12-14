@@ -14,7 +14,7 @@ scale 2), December 2026.
 | control `--private --fullscreen`: this display becomes the far machine's monitor | pass |
 | extend: far display becomes a monitor here, at the far display's size and scale | pass, about 1 s to appear |
 | present: this screen fullscreen on the far display | pass |
-| stop (run again, `--stop`, or close the window there) | pass: no `gliff-N` output, no process, no temp directory on either side |
+| stop (run again, `--stop`, or close the window there) | pass: no `gliff-N` output, no process, no temp directory on either side; about 0.5 s |
 | far machine's own Gliff config after extend or present | untouched |
 | remote-session mark in the bar while a screen is served | lit |
 | window tagged `noidle` reports `inhibitingIdle` | yes |
@@ -53,9 +53,14 @@ Hyprland report it as inhibiting idle.
 newest instance that answers under `$XDG_RUNTIME_DIR/hypr` and reads the
 display name from its lock file.
 
-**Stopping in order matters.** The ssh is ended first; `gliff-server` then sees
-its stdin close and removes its output by itself. It gets five seconds for
-that before it is killed.
+**Stopping in order matters.** Cutting the ssh leaves the window on the other
+machine until its SSH server notices: 5 to 19 seconds were measured through
+Tailscale SSH. So a stop ends `gliff-server` first. ssh then sees the stream
+end and passes that on, the stand-in `ssh` there closes the window, and the
+real ssh returns by itself; only if it has not within four seconds is it
+ended. Measured that way, the window is gone when the stop command returns,
+about half a second after it was given. The unit runs with `KillMode=mixed` so
+that systemd signals only the relay and leaves this order to it.
 
 **Headless output names cost workspaces.** Each new output name gets a block of
 ten workspaces in `~/.local/state/omarchy/monitors/workspaces`, and the row

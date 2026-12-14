@@ -263,4 +263,30 @@ run_with_status 255
 assert_contains "a lost connection is reported, with ssh's reason" "$(cat "$LOG/notifications")" "Lost the connection to hw Connection to hw closed by remote host."
 assert_equal "no error file is left behind" "$(ls -A "$WORK/run")" ""
 
+# A stop: the server is ended, and ssh is left to see the stream end.
+stub gliff-server <<STUB
+echo "server-hello"
+exec cat >"$LOG/server-heard"
+STUB
+stub ssh <<STUB
+for arg in "\$@"; do
+  [[ \$arg == -G ]] && exit 0
+done
+echo "far-hello"
+cat >/dev/null
+echo "stream ended" >"$LOG/ssh-ended"
+exit 143
+STUB
+rm -f "$LOG"/*
+PATH="$STUBS:$PATH" XDG_RUNTIME_DIR="$WORK/run" "$RELAY" run extend hw 2>/dev/null &
+relay_pid=$!
+for _ in {1..100}; do
+  [[ -s $LOG/server-heard ]] && break
+  sleep 0.05
+done
+kill -TERM "$relay_pid"
+wait "$relay_pid"
+assert_equal "a stop ends quietly" "$?/$(cat "$LOG/notifications" 2>/dev/null)" "0/"
+assert_equal "and lets ssh pass the end of the stream on" "$(cat "$LOG/ssh-ended" 2>/dev/null)" "stream ended"
+
 finish
