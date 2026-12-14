@@ -94,10 +94,13 @@ rm -f "$MENU" "$MENU".bak.*
 kit install.sh --dry-run >/dev/null
 assert_equal "install --dry-run writes nothing" "$(ls -A "$BIN" 2>/dev/null)$(ls "$MENU" 2>/dev/null)" ""
 
+# Created menu file: re-installing is idempotent (no backup, note preserved) and uninstall removes it.
 kit install.sh >/dev/null
 assert_equal "a missing menu file is created with the rows" "$(rows)" "$OURS"
+kit install.sh >/dev/null
+assert_equal "re-installing a created menu file makes no backup" "$(ls "$MENU".bak.* 2>/dev/null)" ""
 kit uninstall.sh >/dev/null
-assert_equal "and removed again when nothing else is in it" "$(ls "$MENU" 2>/dev/null)" ""
+assert_equal "and uninstall still removes it when nothing else is in it" "$(ls "$MENU" 2>/dev/null)" ""
 
 kit install.sh >/dev/null
 sed -i 's|^}$|  "personal.notes": {"icon":"n","label":"Notes","action":"notes"}\n}|' "$MENU"
@@ -115,6 +118,7 @@ assert_contains "with the rows to add by hand" "$out" "trigger.share.screen.cont
 kit uninstall.sh >/dev/null
 rm -f "$MENU"
 
+# Rows added below the block: both re-installing and uninstalling keep valid JSONC.
 cat >"$MENU" <<'MENU'
 {
   "personal": {"icon":"x","label":"Personal"}
@@ -122,16 +126,41 @@ cat >"$MENU" <<'MENU'
 MENU
 kit install.sh >/dev/null
 sed -i 's|^}$|  "personal.notes": {"icon":"n","label":"Notes","action":"notes"}\n}|' "$MENU"
+kit install.sh >/dev/null
+assert_equal "re-installing with rows added below the block succeeds" "$?" "0"
+assert_equal "and keeps all rows readable" "$(rows)" "personal personal.notes $OURS"
 kit uninstall.sh >/dev/null
 assert_equal "rows added below the block still read after uninstall" "$(rows)" "personal personal.notes"
 rm -f "$MENU" "$MENU".bak.*
 
+# Lone marker: error is printed, file is untouched, commands are still removed.
+kit install.sh >/dev/null
 printf '{\n  // >>> omarchy-screen-share: half a block\n  "personal.notes": {"icon":"n","label":"Notes","action":"notes"}\n}\n' >"$MENU"
 cp "$MENU" "$WORK/original"
-kit uninstall.sh >/dev/null
+out=$(kit uninstall.sh)
+assert_equal "a lone marker fails with exit 1" "$?" "1"
+assert_contains "and prints its error message" "$out" "not a whole block"
 cmp -s "$MENU" "$WORK/original"
 assert_equal "a lone marker is not cut from" "$?" "0"
+assert_equal "and uninstall still removes the commands" "$(ls -A "$BIN")" ""
 rm -f "$MENU"
+
+# BIN_DIR with spaces is shell-quoted in the menu action.
+SPACE_BIN="$WORK/bin with spaces"
+PATH="$STUBS:$PATH" HOME="$WORK/home" OMARCHY_PATH="$WORK/omarchy" \
+  OMARCHY_SCREEN_BIN_DIR="$SPACE_BIN" OMARCHY_SCREEN_MENU_FILE="$MENU" "$KIT_DIR/install.sh" >/dev/null
+action=$(sed -E '/^[[:space:]]*\/\//d' "$MENU" | sed -Ez 's/,([[:space:]]*[]}])/\1/g' | jq -r '."trigger.share.screen.control".action')
+assert_contains "a bin dir with spaces is shell-quoted in action" "$action" 'bin\ with\ spaces/omarchy-screen-control'
+PATH="$STUBS:$PATH" HOME="$WORK/home" OMARCHY_PATH="$WORK/omarchy" \
+  OMARCHY_SCREEN_BIN_DIR="$SPACE_BIN" OMARCHY_SCREEN_MENU_FILE="$MENU" "$KIT_DIR/uninstall.sh" >/dev/null
+rm -rf "$SPACE_BIN" "$MENU"
+
+# uninstall.sh flags.
+out=$(kit uninstall.sh --help)
+assert_equal "uninstall --help exits 0" "$?" "0"
+assert_contains "uninstall --help names uninstall.sh" "$out" "Usage: uninstall.sh"
+kit uninstall.sh --check >/dev/null
+assert_equal "uninstall --check is refused" "$?" "2"
 
 touch "$WORK/omarchy/bin/omarchy-screen-control"
 chmod +x "$WORK/omarchy/bin/omarchy-screen-control"

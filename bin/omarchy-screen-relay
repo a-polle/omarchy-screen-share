@@ -17,10 +17,13 @@
 # running. "run" is what that unit executes.
 
 set -uo pipefail
+shopt -u patsub_replacement 2>/dev/null || true
 
 GLYPH=$'\U000f0379'
 RETRIES="${OMARCHY_SCREEN_RETRIES:-4}"
 RETRY_SECONDS="${OMARCHY_SCREEN_RETRY_SECONDS:-5}"
+[[ $RETRIES =~ ^[0-9]+$ ]] || RETRIES=4
+[[ $RETRY_SECONDS =~ ^[0-9]+$ ]] || RETRY_SECONDS=5
 SELF=$(realpath -- "${BASH_SOURCE[0]}")
 BIN_DIR=$(dirname -- "$SELF")
 
@@ -34,7 +37,8 @@ BIN_DIR=$(dirname -- "$SELF")
 #
 # gliff connects again to the machines it had open last time, with the flags
 # it is given now. It gets a config directory that mirrors the real one without
-# its own, so it shows only this stream and remembers nothing of it.
+# its own, and its own cache directory, so it shows only this stream and leaves
+# nothing behind. Present disables clipboard sharing on the far gliff.
 #
 # The window is made fullscreen and tagged noidle: nobody types on a machine
 # that is being a screen, and it would otherwise fall asleep.
@@ -54,31 +58,49 @@ if command -v omarchy-hyprland-session-locked >/dev/null 2>&1 && omarchy-hyprlan
   exit 3
 fi
 d=$(mktemp -d) || exit 1
-trap "rm -rf $d" EXIT
+g=
+w=
+cleanup() {
+  [ -n "$w" ] && kill "$w" 2>/dev/null
+  [ -n "$g" ] && kill "$g" 2>/dev/null
+  [ -n "$d" ] && rm -rf -- "$d"
+}
+trap cleanup EXIT
 trap "exit 1" HUP INT TERM
 cat >"$d/ssh" <<"END" || exit 1
 #!/bin/sh
 for a in "$@"; do [ "$a" = -G ] && exit 0; done
 st() { read -r s </proc/$PPID/stat && set -- ${s##*) } && shift 19 && echo "$1"; } 2>/dev/null
 t=$(st)
-{ cat <&3; [ "$(st)" = "$t" ] && kill "$PPID"; } 4>&- 2>/dev/null &
+{ cat <&3; [ -n "$t" ] && [ "$(st)" = "$t" ] && kill "$PPID"; } 4>&- 2>/dev/null &
 exec cat 3<&- >&4 2>/dev/null
 END
-chmod +x "$d/ssh" || exit 1
+chmod 700 "$d/ssh" || exit 1
 c=${XDG_CONFIG_HOME:-$HOME/.config}
-mkdir "$d/config" || exit 1
+mkdir "$d/config" "$d/cache" || exit 1
 for f in "$c"/* "$c"/.[!.]*; do [ -e "$f" ] && ln -s "$f" "$d/config/"; done
 rm -f "$d/config/gliff"
-flag=
+flag=--no-clipboard
 [ "$mode" = extend ] && flag=--headless
 exec 3<&0 4>&1
-PATH="$d:$PATH" XDG_CONFIG_HOME="$d/config" gliff $flag "$name" </dev/null >/dev/null &
+PATH="$d:$PATH" XDG_CONFIG_HOME="$d/config" XDG_CACHE_HOME="$d/cache" gliff $flag -- "$name" </dev/null >/dev/null &
 g=$!
 {
-  for i in $(seq 50); do hyprctl clients | grep -q "pid: $g$" && break; sleep 0.2; done
-  hyprctl dispatch "hl.dsp.window.fullscreen({ mode = [[fullscreen]], action = [[set]], window = [[pid:$g]] })"
-  hyprctl dispatch "hl.dsp.window.tag({ tag = [[+noidle]], window = [[pid:$g]] })"
+  found=0
+  for i in $(seq 50); do
+    kill -0 "$g" 2>/dev/null || exit 0
+    if hyprctl clients | grep -q "pid: $g$"; then
+      found=1
+      break
+    fi
+    sleep 0.2
+  done
+  if [ "$found" = 1 ]; then
+    hyprctl dispatch "hl.dsp.window.fullscreen({ mode = [[fullscreen]], action = [[set]], window = [[pid:$g]] })"
+    hyprctl dispatch "hl.dsp.window.tag({ tag = [[+noidle]], window = [[pid:$g]] })"
+  fi
 } </dev/null >/dev/null 2>&1 3<&- 4>&- &
+w=$!
 wait "$g"
 REMOTE
 
@@ -109,6 +131,16 @@ text() {
   printf '%s' "$out"
 }
 
+sanitize_reason() {
+  local line
+  line=$(printf '%s' "$1" | sed -E 's/\x1b\[[0-9;?]*[ -/]*[@-~]//g; s/\x1b\][^\x07\x1b]*(\x07|\x1b\\)//g' | tr -d '\000-\037\177')
+  line="${line:0:200}"
+  if [[ $line == -* ]]; then
+    line="ssh: $line"
+  fi
+  printf '%s' "$line"
+}
+
 notify() {
   omarchy-notification-send -g "$GLYPH" "$@"
 }
@@ -120,7 +152,7 @@ fail() {
 }
 
 valid_machine() {
-  [[ -n $1 && $1 != -* && $1 != *[[:space:]\'\"\\]* ]]
+  [[ -n $1 && $1 != -* && $1 =~ ^[A-Za-z0-9._:@%+~-]+$ ]]
 }
 
 unit_for() {
@@ -128,14 +160,45 @@ unit_for() {
 }
 
 running_units() {
-  systemctl --user list-units --type=service --state=active --plain --no-legend "omarchy-screen-$1-*" 2>/dev/null |
+  systemctl --user list-units --type=service --state=active,activating --plain --no-legend "omarchy-screen-$1-*" 2>/dev/null |
     awk '{ print $1 }'
 }
 
-# As gliff does: a host met for the first time is trusted, since there is no
-# terminal to answer the question in. Only when ssh config leaves the default.
+# True when this ssh reaches a direct Tailscale peer (WireGuard-authenticated).
+is_tailnet_host() {
+  local ssh_cfg="$1" machine="$2" target proxy_jump proxy_cmd status
+
+  proxy_jump=$(awk '$1 == "proxyjump" { print tolower($2); exit }' <<<"$ssh_cfg")
+  proxy_cmd=$(awk '$1 == "proxycommand" { print tolower($2); exit }' <<<"$ssh_cfg")
+  [[ ( -z $proxy_jump || $proxy_jump == "none" ) && ( -z $proxy_cmd || $proxy_cmd == "none" ) ]] || return 1
+  omarchy-runs-tailscale 2>/dev/null || return 1
+
+  target=$(awk '$1 == "hostname" { print tolower($2); exit }' <<<"$ssh_cfg")
+  [[ -n $target ]] || target="${machine,,}"
+  target="${target%.}"
+
+  if [[ $target =~ ^100\.(6[4-9]|[7-9][0-9]|1[0-1][0-9]|12[0-7])\.[0-9]{1,3}\.[0-9]{1,3}$ || $target == fd7a:115c:a1e0:* ]]; then
+    return 0
+  fi
+
+  status=$(tailscale status --json 2>/dev/null) || return 1
+  jq -e --arg t "$target" '
+    (.CurrentTailnet.MagicDNSEnabled // false) as $magic
+    | (.MagicDNSSuffix // .CurrentTailnet.MagicDNSSuffix // "" | ascii_downcase | sub("\\.$"; "")) as $suffix
+    | any((.Peer // {} | to_entries[] | .value);
+        ((.DNSName // "" | ascii_downcase | sub("\\.$"; "")) as $d
+        | ($d != "" and $d == $t)
+        or ($magic and $d != "" and ($suffix == "" or ($d | endswith("." + $suffix))) and (($d | split(".")[0] // "") == $t))
+        or ((.TailscaleIPs // []) | map(ascii_downcase) | index($t) != null)))
+  ' <<<"$status" >/dev/null 2>&1
+}
+
+# Trust a first-time host key automatically only on the tailnet (where
+# WireGuard already authenticates the peer). Other SSH hosts keep ssh's policy.
 host_key_args() {
-  if ssh -G -- "$1" 2>/dev/null | grep -qx "stricthostkeychecking ask"; then
+  local ssh_cfg
+  ssh_cfg=$(ssh -G -- "$1" 2>/dev/null || true)
+  if is_tailnet_host "$ssh_cfg" "$1" && grep -qx "stricthostkeychecking ask" <<<"$ssh_cfg"; then
     printf '%s\n' -o StrictHostKeyChecking=accept-new
   fi
 }
@@ -143,7 +206,17 @@ host_key_args() {
 # Showing a screen here on a machine whose screen is shown here would put each
 # inside the other, and the pointer never gets out.
 viewing() {
-  pgrep -f -- "^ssh .* -- $(printf '%s' "$1" | sed 's/[][\.*^$+?(){}|]/\\&/g') gliff-server --stdio" >/dev/null 2>&1
+  local uid pattern
+  uid=$(id -u)
+  pattern="^ssh .* -- $(printf '%s' "$1" | sed 's/[][\.*^$+?(){}|]/\\&/g') gliff-server --stdio"
+  if pgrep -u "$uid" -f -- "$pattern" >/dev/null 2>&1; then
+    return 0
+  fi
+  if hyprctl clients -j 2>/dev/null | jq -e --arg title "$1 — Gliff" \
+    'any(.[]; .class == "gliff" and .title == $title)' >/dev/null 2>&1; then
+    return 0
+  fi
+  return 1
 }
 
 screens() {
@@ -154,9 +227,10 @@ screens() {
 # that was not there before ($1) is taken away, unless another gliff-server
 # is running and may be the one it belongs to.
 remove_left_screens() {
-  local before="$1" name
+  local before="$1" name uid
+  uid=$(id -u)
 
-  pgrep -x gliff-server >/dev/null 2>&1 && return 0
+  pgrep -u "$uid" -x gliff-server >/dev/null 2>&1 && return 0
 
   while IFS= read -r name; do
     if [[ $name == gliff-* ]] && ! grep -qxF -- "$name" <<<"$before"; then
@@ -165,8 +239,20 @@ remove_left_screens() {
   done < <(screens)
 }
 
+unit_state() {
+  local state
+  state=$(systemctl --user show -P ActiveState "$1" 2>/dev/null || true)
+  if [[ -n $state ]]; then
+    printf '%s' "$state"
+  elif systemctl --user is-active --quiet "$1" 2>/dev/null; then
+    printf 'active'
+  else
+    printf 'inactive'
+  fi
+}
+
 toggle() {
-  local mode="${1:-}" machine="" stop=0 unit running title
+  local mode="${1:-}" machine="" saw_machine=0 stop=0 unit state running title env_args=() var
   shift || true
 
   [[ $mode == "extend" || $mode == "present" ]] || usage
@@ -182,12 +268,19 @@ toggle() {
       toggle_usage "$mode" >&2
       exit 2
       ;;
-    *) machine="$1" ;;
+    *)
+      if (( saw_machine )) || [[ -z $1 ]]; then
+        toggle_usage "$mode" >&2
+        exit 2
+      fi
+      machine="$1"
+      saw_machine=1
+      ;;
     esac
     shift
   done
 
-  if [[ -z $machine ]]; then
+  if (( ! saw_machine )); then
     # No machine named: whatever runs in this mode is what the toggle means.
     mapfile -t running < <(running_units "$mode")
     if (( ${#running[@]} > 0 )); then
@@ -210,9 +303,19 @@ toggle() {
     exit 2
   fi
   unit=$(unit_for "$mode" "$machine")
+  state=$(unit_state "$unit")
 
-  if systemctl --user is-active --quiet "$unit"; then
+  if [[ $state == "active" || $state == "activating" ]]; then
     systemctl --user stop "$unit"
+  elif [[ $state == "deactivating" ]]; then
+    # Already stopping; wait for it to finish rather than colliding on the unit name.
+    for _ in {1..50}; do
+      [[ $(unit_state "$unit") == "deactivating" ]] || break
+      sleep 0.2
+    done
+    if (( ! stop )) && [[ $(unit_state "$unit") == "active" ]]; then
+      systemctl --user stop "$unit"
+    fi
   elif (( stop )); then
     :
   else
@@ -221,9 +324,15 @@ toggle() {
         "$(text screen.insideItselfHint "Close that window first, or the two screens end up inside each other")"
     fi
     "$BIN_DIR/omarchy-screen-check" "$machine" || exit 1
+    for var in OMARCHY_SCREEN_VIDEO GLIFF_VIDEO OMARCHY_SCREEN_RETRIES OMARCHY_SCREEN_RETRY_SECONDS; do
+      if [[ -n ${!var:-} ]]; then
+        env_args+=("--setenv=$var=${!var}")
+      fi
+    done
     systemd-run --user --collect --quiet --unit="$unit" \
       --description="Omarchy screen ($mode) on $machine" \
       --property=KillMode=mixed --property=TimeoutStopSec=10 \
+      "${env_args[@]}" \
       -- "$SELF" run "$mode" "$machine" ||
       fail "$(text screen.failed "Could not start the screen on %1" "$machine")"
   fi
@@ -231,12 +340,18 @@ toggle() {
 
 # One session: a gliff-server here, its stream through one ssh to the gliff
 # there. Leaves how ssh ended in status and its last words in reason. Works on
-# run's mode, machine, name, server, announce and stopped.
+# run's mode, machine, name, server, announce, stopped and errors_file.
 session() {
-  local errors server_pid server_out server_in ssh_pid key_args screens_before crashed=0 announce_pid=""
+  local server_pid server_out server_in ssh_pid key_args screens_before crashed=0 announce_pid="" raw_reason
 
-  errors=$(mktemp "${XDG_RUNTIME_DIR:-/tmp}/omarchy-screen.XXXXXX") || exit 1
+  errors_file=$(mktemp "${XDG_RUNTIME_DIR:-/tmp}/omarchy-screen.XXXXXX") || exit 1
   mapfile -t key_args < <(host_key_args "$machine")
+
+  if (( stopped )); then
+    rm -f "$errors_file"
+    errors_file=""
+    return 0
+  fi
 
   screens_before=$(screens)
 
@@ -244,20 +359,32 @@ session() {
   # Bash forgets these once the coprocess ends, and closes them in subshells;
   # plain copies stay.
   # shellcheck disable=SC2153 # SERVER_PID is set by coproc
-  server_pid=$SERVER_PID server_out=${SERVER[0]} server_in=${SERVER[1]}
+  server_pid="${SERVER_PID:-}" server_out="${SERVER[0]:-}" server_in="${SERVER[1]:-}"
+  if [[ -z $server_pid || -z $server_out || -z $server_in ]]; then
+    [[ -n $server_pid ]] && wait "$server_pid" 2>/dev/null
+    status=1
+    reason="gliff-server exited before starting"
+    rm -f "$errors_file"
+    errors_file=""
+    return 0
+  fi
   exec 5<&"$server_out" 6>&"$server_in"
 
   # A connection of its own, never one shared with other ssh sessions: only
   # then do the keepalives end it when the link is gone.
   ssh -T -o BatchMode=yes -o ControlMaster=no -o ControlPath=none -o ConnectTimeout=8 \
+    -o ForwardAgent=no -o ForwardX11=no -o ClearAllForwardings=yes -o PermitLocalCommand=no \
     -o Compression=no -o IPQoS=lowdelay -o ServerAliveInterval=10 -o ServerAliveCountMax=3 "${key_args[@]}" \
-    -- "$machine" sh -c "'$REMOTE_SCRIPT'" omarchy-screen "$mode" "$name" <&5 >&6 2>"$errors" &
+    -- "$machine" sh -c "'$REMOTE_SCRIPT'" omarchy-screen "$mode" "$name" <&5 >&6 2>"$errors_file" &
   ssh_pid=$!
 
   # Still connected after a few seconds: the window is up there.
-  if (( announce )); then
+  if (( announce && ! stopped )); then
     {
-      sleep 3
+      sleep 3 &
+      spid=$!
+      trap 'kill "$spid" 2>/dev/null; exit 0' TERM INT HUP
+      wait "$spid" 2>/dev/null || exit 0
       if kill -0 "$ssh_pid" 2>/dev/null; then
         if [[ $mode == "extend" ]]; then
           notify "$(text screen.extendStarted "Extending onto %1" "$machine")" "$(text screen.startedHint "Run it again to stop")"
@@ -269,10 +396,13 @@ session() {
     announce_pid=$!
   fi
 
-  wait "$ssh_pid"
-  status=$?
+  if (( ! stopped )); then
+    wait "$ssh_pid"
+    status=$?
+  fi
   if [[ -n $announce_pid ]]; then
     kill "$announce_pid" 2>/dev/null
+    wait "$announce_pid" 2>/dev/null
   fi
 
   # Both ends stop by the stream ending. On a stop the server goes first: it
@@ -297,6 +427,9 @@ session() {
   fi
   # A server that was killed or crashed did not remove its screen.
   wait "$server_pid" 2>/dev/null || crashed=1
+  if (( crashed )); then
+    remove_left_screens "$screens_before"
+  fi
 
   if (( stopped )); then
     for _ in {1..40}; do
@@ -306,18 +439,20 @@ session() {
     kill "$ssh_pid" 2>/dev/null
     wait "$ssh_pid" 2>/dev/null
   fi
-  if (( crashed )); then
-    remove_left_screens "$screens_before"
-  fi
 
-  cat "$errors" >&2
-  reason=$(grep -v '^[[:space:]]*$' "$errors" | tail -n 1)
-  rm -f "$errors"
+  raw_reason=$(grep -v '^[[:space:]]*$' "$errors_file" | tail -n 1)
+  reason=$(sanitize_reason "$raw_reason")
+  if [[ -n $reason ]]; then
+    echo "omarchy-screen: $reason" >&2
+  fi
+  rm -f "$errors_file"
+  errors_file=""
 }
 
 run() {
-  local mode="${1:-}" machine="${2:-}" name server status=0 reason="" stopped=0 announce=1 tries=0 began
+  local mode="${1:-}" machine="${2:-}" name server status=0 reason="" stopped=0 announce=1 tries=0 began sleep_pid="" errors_file=""
 
+  (( $# == 2 )) || usage
   [[ $mode == "extend" || $mode == "present" ]] || usage
   valid_machine "$machine" || usage
 
@@ -336,6 +471,7 @@ run() {
   name=$(hostname)
   [[ $name =~ ^[A-Za-z0-9][A-Za-z0-9.-]*$ ]] || name="omarchy"
 
+  trap '[[ -n $errors_file ]] && rm -f "$errors_file"' EXIT
   trap 'stopped=1' TERM INT HUP
 
   # A link that drops is tried again a few times. A session that held for a
@@ -359,9 +495,15 @@ run() {
     if (( tries == 1 )); then
       notify "$(text screen.lost "Lost the connection to %1" "$machine")" "$(text screen.retrying "Trying again")"
     fi
-    sleep "$RETRY_SECONDS" &
-    wait "$!"
     if (( stopped )); then
+      exit 0
+    fi
+    sleep "$RETRY_SECONDS" &
+    sleep_pid=$!
+    wait "$sleep_pid" 2>/dev/null
+    if (( stopped )); then
+      kill "$sleep_pid" 2>/dev/null
+      wait "$sleep_pid" 2>/dev/null
       exit 0
     fi
     announce=0

@@ -35,17 +35,49 @@ BLOCK_END="// <<< omarchy-screen-share"
 CREATED_NOTE="(this file was created for it)"
 
 # The rows hide themselves once Omarchy ships the commands itself.
-GUARD="[[ ! -x \$OMARCHY_PATH/bin/omarchy-screen-control ]]"
+GUARD="[[ ! -x \${OMARCHY_PATH:-/usr/share/omarchy}/bin/omarchy-screen-control ]]"
 
 mode="install" dry_run=0
+invoked_uninstall=0
+TMP_FILES=()
+
+cleanup_tmp() {
+  if (( ${#TMP_FILES[@]} > 0 )); then
+    rm -f -- "${TMP_FILES[@]}"
+  fi
+}
+trap cleanup_tmp EXIT
+
+make_tmp() {
+  local f
+  f=$(mktemp "${1:-${TMPDIR:-/tmp}/omarchy-screen-install.XXXXXX}")
+  TMP_FILES+=("$f")
+  printf '%s' "$f"
+}
 
 usage() {
-  echo "Usage: install.sh [--check | --dry-run | --uninstall]"
+  if (( invoked_uninstall )); then
+    echo "Usage: uninstall.sh [--dry-run]"
+  else
+    echo "Usage: install.sh [--check | --dry-run | --uninstall]"
+  fi
 }
+
+if [[ ${1:-} == "--invoked-as-uninstall" ]]; then
+  invoked_uninstall=1
+  mode="uninstall"
+  shift
+fi
 
 for arg in "$@"; do
   case "$arg" in
-  --check) mode="check" ;;
+  --check)
+    if (( invoked_uninstall )); then
+      usage >&2
+      exit 2
+    fi
+    mode="check"
+    ;;
   --dry-run) dry_run=1 ;;
   --uninstall) mode="uninstall" ;;
   -h | --help)
@@ -89,10 +121,16 @@ without_block() {
 
   begins=$(grep -cF -- "$BLOCK_BEGIN" "$file" || true)
   ends=$(grep -cF -- "$BLOCK_END" "$file" || true)
-  first=$(grep -nF -- "$BLOCK_BEGIN" "$file" | head -n 1 | cut -d: -f1)
-  last=$(grep -nF -- "$BLOCK_END" "$file" | head -n 1 | cut -d: -f1)
 
-  if (( begins != 1 || ends != 1 || first >= last )); then
+  if (( begins != 1 || ends != 1 )); then
+    echo "install.sh: the omarchy-screen-share markers in $file are not a whole block. Fix or remove them by hand." >&2
+    return 1
+  fi
+
+  first=$(grep -nFm 1 -- "$BLOCK_BEGIN" "$file" | cut -d: -f1)
+  last=$(grep -nFm 1 -- "$BLOCK_END" "$file" | cut -d: -f1)
+
+  if (( first >= last )); then
     echo "install.sh: the omarchy-screen-share markers in $file are not a whole block. Fix or remove them by hand." >&2
     return 1
   fi
@@ -104,12 +142,42 @@ without_block() {
   tail -n "+$((last + 1))" "$file"
 }
 
+# Removes the marked block into $2, restoring a comma if rows added below the
+# block leaned on the comma that came with the block.
+strip_block() {
+  local file="$1" out="$2"
+
+  without_block "$file" >"$out" || return 1
+  if menu_valid "$file" && ! menu_valid "$out"; then
+    without_block "$file" "  ," >"$out" || return 1
+    if ! menu_valid "$out"; then
+      return 2
+    fi
+  fi
+}
+
+# Replace $2 atomically with $1 (preserving existing mode if $2 exists).
+atomic_write() {
+  local src="$1" dst="$2" dir stage
+  dir=$(dirname -- "$dst")
+  mkdir -p "$dir"
+  stage=$(make_tmp "$dir/.omarchy-menu.XXXXXX")
+  if [[ -e $dst ]]; then
+    chmod --reference="$dst" "$stage" 2>/dev/null || true
+  fi
+  cat "$src" >"$stage"
+  mv -f -- "$stage" "$dst"
+}
+
 # $6 names the mode whose row gets a ✓ while it runs.
 row() {
   local id="$1" icon="$2" label="$3" description="$4" action="${5:-}" mode="${6:-}" checked=""
 
   if [[ -n $mode ]]; then
     checked="systemctl --user is-active --quiet 'omarchy-screen-$mode-*.service'"
+  fi
+  if [[ -n $action ]]; then
+    action=$(printf '%q' "$action")
   fi
 
   printf '  "%s": ' "$id"
@@ -142,7 +210,7 @@ block() {
 
 # Prints the menu file with the block placed before the brace that closes it.
 with_block() {
-  local file="$1" close before comma=""
+  local file="$1" note="${2:-}" close before comma=""
 
   close=$(grep -nE '^[[:space:]]*\}[[:space:]]*$' "$file" | tail -n 1 | cut -d: -f1)
   if [[ -z $close ]]; then
@@ -156,7 +224,7 @@ with_block() {
   fi
 
   head -n "$((close - 1))" "$file"
-  block "$comma"
+  block "$comma" "$note"
   tail -n "+$close" "$file"
 }
 
@@ -190,16 +258,15 @@ install_commands() {
 
   mkdir -p "$BIN_DIR"
   for command in "${COMMANDS[@]}"; do
-    install -m 755 "$KIT_DIR/bin/$command" "$BIN_DIR/$command"
+    install -m 755 -- "$KIT_DIR/bin/$command" "$BIN_DIR/$command"
   done
 }
 
 install_menu() {
-  local new base
+  local new base note=""
 
-  new=$(mktemp)
-  base=$(mktemp)
-  trap 'rm -f "$new" "$base"' RETURN
+  new=$(make_tmp)
+  base=$(make_tmp)
 
   if [[ ! -e $MENU_FILE ]]; then
     {
@@ -209,19 +276,23 @@ install_menu() {
     } >"$new"
     say "create $MENU_FILE with the Screen rows"
     if (( ! dry_run )); then
-      mkdir -p "$(dirname -- "$MENU_FILE")"
-      cat "$new" >"$MENU_FILE"
+      atomic_write "$new" "$MENU_FILE"
     fi
     return 0
   fi
 
   if has_block "$MENU_FILE"; then
-    without_block "$MENU_FILE" >"$base"
+    if grep -qF -- "$CREATED_NOTE" "$MENU_FILE"; then
+      note="$CREATED_NOTE"
+    fi
+    if ! strip_block "$MENU_FILE" "$base"; then
+      return 1
+    fi
   else
     cat "$MENU_FILE" >"$base"
   fi
 
-  if ! with_block "$base" >"$new" || ! menu_valid "$new"; then
+  if ! with_block "$base" "$note" >"$new" || ! menu_valid "$new"; then
     echo "install.sh: could not add the rows to $MENU_FILE and keep it readable; it is unchanged." >&2
     echo "The commands work without them. To have them in the menu, add by hand:" >&2
     block "" >&2
@@ -236,26 +307,22 @@ install_menu() {
   say "add the Screen rows to $MENU_FILE (backup beside it)"
   if (( ! dry_run )); then
     cp -p -- "$MENU_FILE" "$MENU_FILE.bak.$(date +%Y%m%d-%H%M%S)"
-    cat "$new" >"$MENU_FILE"
+    atomic_write "$new" "$MENU_FILE"
   fi
 }
 
 uninstall_menu() {
-  local new
+  local new rc=0
 
   [[ -e $MENU_FILE ]] && has_block "$MENU_FILE" || return 0
 
-  new=$(mktemp)
-  trap 'rm -f "$new"' RETURN
-  without_block "$MENU_FILE" >"$new"
-
-  # Rows added below the block since then may lean on the comma that came with it.
-  if menu_valid "$MENU_FILE" && ! menu_valid "$new"; then
-    without_block "$MENU_FILE" "  ," >"$new"
-    if ! menu_valid "$new"; then
-      echo "install.sh: could not take the rows out of $MENU_FILE and keep it readable; remove the marked block by hand." >&2
-      return 1
-    fi
+  new=$(make_tmp)
+  strip_block "$MENU_FILE" "$new" || rc=$?
+  if (( rc == 2 )); then
+    echo "install.sh: could not take the rows out of $MENU_FILE and keep it readable; remove the marked block by hand." >&2
+    return 1
+  elif (( rc != 0 )); then
+    return 1
   fi
 
   if grep -qF -- "$CREATED_NOTE" "$MENU_FILE" && [[ $(tr -d '[:space:]' <"$new") == "{}" ]]; then
@@ -263,14 +330,14 @@ uninstall_menu() {
     (( dry_run )) || rm -f -- "$MENU_FILE"
   else
     say "remove the Screen rows from $MENU_FILE"
-    (( dry_run )) || cat "$new" >"$MENU_FILE"
+    (( dry_run )) || atomic_write "$new" "$MENU_FILE"
   fi
 }
 
 uninstall_commands() {
   local command units
 
-  mapfile -t units < <(systemctl --user list-units --type=service --state=active --plain --no-legend \
+  mapfile -t units < <(systemctl --user list-units --type=service --state=active,activating --plain --no-legend \
     'omarchy-screen-*' 2>/dev/null | awk '{ print $1 }')
   if (( ${#units[@]} > 0 )); then
     say "stop ${units[*]}"
@@ -290,8 +357,10 @@ check)
   check
   ;;
 uninstall)
-  uninstall_menu
-  uninstall_commands
+  rc=0
+  uninstall_menu || rc=1
+  uninstall_commands || rc=1
+  exit "$rc"
   ;;
 install)
   if [[ -x $OMARCHY_DIR/bin/omarchy-screen-control ]]; then

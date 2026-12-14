@@ -21,7 +21,13 @@ assert_equal "the remote script parses as sh" "$?" "0"
 stub hyprctl <<STUB
 case "\$1" in
 version) exit 0 ;;
-clients) for p in /proc/[0-9]*; do echo "	pid: \${p#/proc/}"; done ;;
+clients)
+  if [[ \$2 == "-j" ]]; then
+    cat "$WORK/clients.json" 2>/dev/null || echo "[]"
+  else
+    for p in /proc/[0-9]*; do echo "	pid: \${p#/proc/}"; done
+  fi
+  ;;
 dispatch) printf '%s\n' "\$2" >>"$LOG/dispatch" ;;
 monitors)
   if [[ -e "$WORK/screen-made" ]]; then
@@ -43,6 +49,8 @@ stub gliff <<STUB
 printf '%s\n' "\$*" >"$LOG/gliff-args"
 printf '%s %s\n' "\$HYPRLAND_INSTANCE_SIGNATURE" "\$WAYLAND_DISPLAY" >"$LOG/gliff-session"
 ls -A "\$XDG_CONFIG_HOME" | sort | tr '\n' ' ' >"$LOG/gliff-config"
+printf '%s\n' "\$XDG_CACHE_HOME" >"$LOG/gliff-cache"
+printf '%s\n' "\$\$" >"$LOG/gliff-pid"
 host="\${!#}"
 ssh -G -- "\$host" >"$LOG/probe-out" 2>&1 </dev/null
 echo "\$?" >"$LOG/probe-status"
@@ -55,18 +63,22 @@ if [[ -e "$WORK/linger" ]]; then
 fi
 STUB
 
-# remote <mode> : run the script as sshd would, a gliff-server's first words on
-# its stdin, which stays open until the gliff has heard them.
+# remote <mode> [tmpdir] : run the script as sshd would, a gliff-server's first
+# words on its stdin, which stays open until the gliff has heard them and the
+# window setup has finished.
 remote() {
+  local mode="$1" tmpdir="${2:-$WORK/tmp}"
   rm -f "$LOG"/*
   {
     printf 'from-server\n'
     for _ in {1..100}; do
-      [[ -e $LOG/received ]] && break
+      if [[ -e $LOG/received ]] && { [[ -e $WORK/linger ]] || [[ $(wc -l <"$LOG/dispatch" 2>/dev/null) == 2 ]]; }; then
+        break
+      fi
       sleep 0.05
     done
   } | env "${session[@]}" PATH="$STUBS:$PATH" HOME="$WORK/home" XDG_CONFIG_HOME="$WORK/home/.config" \
-    TMPDIR="$WORK/tmp" sh -c "$script" omarchy-screen "$1" here
+    TMPDIR="$tmpdir" sh -c "$script" omarchy-screen "$mode" here
 }
 
 dispatched() {
@@ -84,8 +96,9 @@ assert_equal "extend: the script ends as the gliff does" "$?" "0"
 assert_equal "ssh -G is answered at once, with nothing" "$(cat "$LOG/probe-status")/$(cat "$LOG/probe-out")" "0/"
 assert_equal "the gliff hears the gliff-server" "$(cat "$LOG/received")" "from-server"
 assert_equal "the gliff-server hears the gliff" "$out" "from-gliff"
-assert_equal "extend asks for a screen of its own" "$(cat "$LOG/gliff-args")" "--headless here"
+assert_equal "extend asks for a screen of its own" "$(cat "$LOG/gliff-args")" "--headless -- here"
 assert_equal "the gliff sees the config without its own" "$(cat "$LOG/gliff-config")" ".hidden hypr "
+assert_contains "the gliff gets its own cache dir" "$(cat "$LOG/gliff-cache")" "$WORK/tmp/"
 log=$(dispatched)
 assert_contains "the window goes fullscreen" "$log" "hl.dsp.window.fullscreen({ mode = [[fullscreen]], action = [[set]], window = [[pid:"
 assert_contains "the window is kept awake" "$log" "hl.dsp.window.tag({ tag = [[+noidle]], window = [[pid:"
@@ -93,9 +106,38 @@ assert_equal "nothing is left in the temp directory" "$(ls -A "$WORK/tmp")" ""
 assert_equal "the real gliff config is untouched" "$(ls -A "$WORK/home/.config/gliff")" "config.toml"
 
 out=$(remote present)
-assert_equal "present mirrors: no --headless" "$(cat "$LOG/gliff-args")" "here"
+assert_equal "present mirrors without clipboard" "$(cat "$LOG/gliff-args")" "--no-clipboard -- here"
 
+# TMPDIR with spaces is cleaned up safely (no word-splitting in EXIT trap).
+mkdir -p "$WORK/dir with space" "$WORK/dir"
+touch "$WORK/dir/sentinel"
+remote extend "$WORK/dir with space" >/dev/null
+assert_equal "TMPDIR with spaces cleans up its own temp dir" "$(ls -A "$WORK/dir with space")" ""
+assert_equal "and does not touch unrelated paths" "$(ls "$WORK/dir/sentinel" 2>/dev/null)" "$WORK/dir/sentinel"
+rm -rf "$WORK/dir with space" "$WORK/dir"
+
+# SIGHUP to remote script kills gliff and cleans temp dir.
 touch "$WORK/linger"
+rm -f "$LOG"/*
+{
+  printf 'from-server\n'
+  sleep 10
+} | env "${session[@]}" PATH="$STUBS:$PATH" HOME="$WORK/home" XDG_CONFIG_HOME="$WORK/home/.config" \
+  TMPDIR="$WORK/tmp" sh -c "$script" omarchy-screen extend here >/dev/null &
+rpid=$!
+for _ in {1..100}; do
+  [[ -s $LOG/received ]] && break
+  sleep 0.05
+done
+gpid=$(cat "$LOG/gliff-pid")
+kill -HUP "$rpid"
+wait "$rpid" 2>/dev/null
+sleep 0.1
+kill -0 "$gpid" 2>/dev/null
+assert_equal "SIGHUP to remote script kills gliff" "$?" "1"
+assert_equal "and removes the temp directory" "$(ls -A "$WORK/tmp")" ""
+
+# Stream ending closes gliff and removes temp dir.
 remote extend >/dev/null
 assert_equal "when the stream ends, the gliff is closed" "$?" "143"
 assert_equal "and nothing is left in the temp directory" "$(ls -A "$WORK/tmp")" ""
@@ -133,6 +175,13 @@ fi
 stub systemctl <<STUB
 printf '%s\n' "\$*" >>"$LOG/systemctl"
 case "\$*" in
+*show*-P*ActiveState*)
+  if [[ -e "$WORK/active" ]]; then
+    echo "active"
+  else
+    echo "inactive"
+  fi
+  ;;
 *is-active*) [[ -e "$WORK/active" ]] ;;
 *list-units*) [[ -e "$WORK/active" ]] && echo "omarchy-screen-extend-hw.service loaded active running Omarchy screen" ;;
 esac
@@ -140,9 +189,13 @@ STUB
 stub systemd-run <<STUB
 printf '%s\n' "\$*" >"$LOG/systemd-run"
 STUB
+stub omarchy-runs-tailscale <<'STUB'
+exit 0
+STUB
 stub ssh <<STUB
 for arg in "\$@"; do
   if [[ \$arg == -G ]]; then
+    echo "hostname 100.64.0.2"
     echo "stricthostkeychecking ask"
     exit 0
   fi
@@ -187,7 +240,10 @@ assert_equal "toggle starts" "$?" "0"
 assert_contains "in a unit named for the mode and machine" "$(cat "$LOG/systemd-run")" "--unit=omarchy-screen-extend-hw.service"
 assert_contains "that runs the relay" "$(cat "$LOG/systemd-run")" "omarchy-screen-relay run extend hw"
 assert_contains "after asking the machine for gliff" "$(cat "$LOG/ssh")" "-- hw command -v gliff"
-assert_contains "trusting a new host key as gliff does" "$(cat "$LOG/ssh")" "StrictHostKeyChecking=accept-new"
+assert_contains "trusting a new tailnet host key" "$(cat "$LOG/ssh")" "StrictHostKeyChecking=accept-new"
+
+OMARCHY_SCREEN_VIDEO=cpu relay toggle extend hw
+assert_contains "OMARCHY_SCREEN_VIDEO is forwarded to systemd-run" "$(cat "$LOG/systemd-run")" "--setenv=OMARCHY_SCREEN_VIDEO=cpu"
 
 relay toggle present my-desk.lan
 assert_contains "a machine name is escaped for the unit" "$(cat "$LOG/systemd-run")" '--unit=omarchy-screen-present-my\x2ddesk.lan.service'
@@ -226,16 +282,24 @@ assert_equal "a machine shown in a window here is refused" "$?" "1"
 assert_contains "with the reason" "$(cat "$LOG/notifications")" "hw is shown in a window here"
 rm "$WORK/viewing"
 
+printf '[{"class":"gliff","title":"hw — Gliff"}]\n' >"$WORK/clients.json"
+relay toggle extend hw
+assert_equal "a pushed gliff window from hw also blocks sending back" "$?" "1"
+rm -f "$WORK/clients.json"
+
 touch "$WORK/catalog" "$WORK/viewing"
 relay toggle present hw
 assert_contains "the catalog's words are used when it has them" "$(cat "$LOG/notifications")" "translated screen.insideItself hw"
 rm "$WORK/catalog" "$WORK/viewing"
 
-for name in "-oProxyCommand=x" "a b" "a'b" 'a\b'; do
+for name in "" "-oProxyCommand=x" "a b" "a'b" 'a\b' "a;b"; do
   relay toggle extend "$name"
   assert_equal "the name [$name] is refused" "$?/$(cat "$LOG/systemd-run" 2>/dev/null)" "2/"
 done
 assert_contains "usage names the command that was typed" "$(cat "$LOG/stderr")" "omarchy-screen-extend [machine] [--stop]"
+
+relay toggle extend hw extra
+assert_equal "extra positional args are refused" "$?" "2"
 
 # --- run ---------------------------------------------------------------------
 
@@ -257,6 +321,7 @@ assert_equal "extend serves a screen of its own" "$(cat "$LOG/server-args")" "--
 assert_equal "the far side hears the server" "$(cat "$LOG/far-received")" "server-hello"
 assert_equal "the server hears the far side, then ends" "$(cat "$LOG/server-heard")" "far-hello"
 assert_contains "the far side is told the mode and this machine's name" "$(cat "$LOG/ssh")" "omarchy-screen extend here"
+assert_contains "ssh disables forwarding on the stream" "$(cat "$LOG/ssh")" "-o ForwardAgent=no -o ForwardX11=no -o ClearAllForwardings=yes -o PermitLocalCommand=no"
 assert_contains "a window closed there is reported" "$(cat "$LOG/notifications")" "The screen on hw was closed"
 
 run_with_status 0 present
@@ -276,10 +341,32 @@ run_with_status 255
 assert_contains "a lost connection is reported, with ssh's reason" "$(cat "$LOG/notifications")" "Lost the connection to hw Connection to hw closed by remote host."
 assert_equal "no error file is left behind" "$(ls -A "$WORK/run")" ""
 
+# Immediate gliff-server exit does not crash with unbound SERVER_PID.
+stub gliff-server <<'STUB'
+exit 1
+STUB
+run_with_status 0
+rc=$?
+(( rc != 0 && rc != 127 ))
+assert_equal "immediate gliff-server exit fails cleanly" "$?" "0"
+assert_contains "and notifies the user" "$(cat "$LOG/notifications")" "The screen on hw stopped"
+assert_equal "and leaves no temp file" "$(ls -A "$WORK/run")" ""
+
+# Restore gliff-server stub.
+stub gliff-server <<STUB
+printf '%s\n' "\$*" >"$LOG/server-args"
+echo "server-hello"
+cat >"$LOG/server-heard"
+STUB
+
 # A link that drops is tried again, and said once.
 stub ssh <<STUB
 for arg in "\$@"; do
-  [[ \$arg == -G ]] && exit 0
+  if [[ \$arg == -G ]]; then
+    echo "hostname 100.64.0.2"
+    echo "stricthostkeychecking ask"
+    exit 0
+  fi
 done
 printf '%s\n' "\$*" >>"$LOG/ssh"
 echo "far-hello"
@@ -311,7 +398,10 @@ done
 STUB
 stub ssh <<STUB
 for arg in "\$@"; do
-  [[ \$arg == -G ]] && exit 0
+  if [[ \$arg == -G ]]; then
+    echo "hostname 100.64.0.2"
+    exit 0
+  fi
 done
 echo "far-hello"
 cat >/dev/null
@@ -342,7 +432,10 @@ exec sleep 60 <&- >&-
 STUB
 stub ssh <<STUB
 for arg in "\$@"; do
-  [[ \$arg == -G ]] && exit 0
+  if [[ \$arg == -G ]]; then
+    echo "hostname 100.64.0.2"
+    exit 0
+  fi
 done
 read -r line
 echo "\$line" >"$LOG/far-received"

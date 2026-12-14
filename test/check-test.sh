@@ -12,6 +12,15 @@ mkdir -p "$WORK/run"
 stub ssh <<STUB
 for arg in "\$@"; do
   if [[ \$arg == -G ]]; then
+    host="\${!#}"
+    if [[ \$host == "lanbox" ]]; then
+      echo "hostname 192.168.1.50"
+    elif [[ \$host == "jumpbox" ]]; then
+      echo "hostname 100.64.0.2"
+      echo "proxyjump bastion.example.org"
+    else
+      echo "hostname 100.64.0.2"
+    fi
     echo "stricthostkeychecking ask"
     exit 0
   fi
@@ -19,9 +28,28 @@ done
 printf '%s\n' "\$*" >"$LOG/ssh"
 source "$WORK/scenario"
 [[ -n \$says ]] && echo "\$says" >&2
-sleep "\$waits"
+[[ -n \${stdout_says:-} ]] && echo "\$stdout_says"
+if [[ \$waits != "0" ]]; then
+  if (( ends == 0 )); then
+    sleep "\$waits"
+    echo /usr/bin/gliff
+    exit 0
+  else
+    exec sleep "\$waits"
+  fi
+fi
 (( ends == 0 )) && echo /usr/bin/gliff
 exit "\$ends"
+STUB
+stub omarchy-runs-tailscale <<STUB
+[[ ! -e "$WORK/no-tailscale" ]]
+STUB
+stub tailscale <<'STUB'
+if [[ $1 == "debug" && $2 == "prefs" ]]; then
+  echo '{"ControlURL":"https://controlplane.tailscale.com"}'
+else
+  echo '{}'
+fi
 STUB
 stub omarchy-notification-send <<STUB
 printf '%s\n' "\$*" >>"$LOG/notifications"
@@ -34,7 +62,7 @@ printf '%s\n' "\$1" >"$LOG/opened"
 STUB
 
 scenario() {
-  printf 'says=%q waits=%q ends=%q\n' "$1" "$2" "$3" >"$WORK/scenario"
+  printf 'says=%q waits=%q ends=%q stdout_says=%q\n' "$1" "$2" "$3" "${4:-}" >"$WORK/scenario"
 }
 
 check() {
@@ -45,25 +73,46 @@ check() {
 
 scenario "" 0 0
 check hw
-assert_equal "a machine with gliff passes" "$?/$(cat "$LOG/notifications" 2>/dev/null)" "0/"
-assert_contains "a new host key is trusted, as gliff does" "$(cat "$LOG/ssh")" "StrictHostKeyChecking=accept-new -- hw command -v gliff"
+assert_equal "a tailnet machine with gliff passes" "$?/$(cat "$LOG/notifications" 2>/dev/null)" "0/"
+assert_contains "a new tailnet host key is trusted" "$(cat "$LOG/ssh")" "StrictHostKeyChecking=accept-new -- hw command -v gliff"
+assert_contains "ssh disables forwarding and multiplexing" "$(cat "$LOG/ssh")" "-o ControlMaster=no -o ControlPath=none"
+assert_contains "and disables agent forwarding" "$(cat "$LOG/ssh")" "-o ForwardAgent=no -o ForwardX11=no -o ClearAllForwardings=yes -o PermitLocalCommand=no"
 assert_equal "and is remembered as the last one reached" "$(cat "$WORK/state/omarchy/screen/last")" "hw"
+assert_equal "and no temp file is left" "$(ls -A "$WORK/run")" ""
+
+scenario "" 0 0
+check lanbox
+assert_equal "a non-tailnet host passes when trusted" "$?" "0"
+assert_lacks "a non-tailnet host does not auto-accept unknown host keys" "$(cat "$LOG/ssh")" "StrictHostKeyChecking=accept-new"
+
+scenario "" 0 0
+check jumpbox
+assert_lacks "a ProxyJump host does not auto-accept unknown host keys" "$(cat "$LOG/ssh")" "StrictHostKeyChecking=accept-new"
+
+scenario "Host key verification failed." 0 255
+check lanbox
+assert_equal "an untrusted host key fails" "$?" "1"
+assert_contains "and tells the user how to verify it" "$(cat "$LOG/notifications")" "lanbox's SSH host key is not trusted yet Run 'ssh lanbox true' once in a terminal to verify it"
 
 scenario "alex@desk: Permission denied (publickey)." 0 255
 check desk
 assert_equal "a refused key fails" "$?" "1"
-assert_contains "and is named, with where to fix it" "$(cat "$LOG/notifications")" "desk does not accept this machine's SSH key Authorize it there under Setup > Security > SSH"
-assert_equal "and is not remembered" "$(cat "$WORK/state/omarchy/screen/last")" "hw"
+assert_contains "and names Setup > Security > SSHD" "$(cat "$LOG/notifications")" "desk does not accept this machine's SSH key Authorize it there under Setup > Security > SSHD"
+assert_equal "and is not remembered" "$(cat "$WORK/state/omarchy/screen/last")" "jumpbox"
 
 scenario "ssh: connect to host desk port 22: No route to host" 0 255
 check desk
 assert_contains "an unreachable machine is named, with ssh's reason" "$(cat "$LOG/notifications")" "Could not reach desk ssh: connect to host desk port 22: No route to host"
 
+scenario "--urgency=low" 0 255
+check desk
+assert_contains "a dash-prefixed ssh error cannot spoof notification flags" "$(cat "$LOG/notifications")" "Could not reach desk ssh: --urgency=low"
+
 scenario "" 0 1
 check desk
 assert_contains "a machine without gliff is named" "$(cat "$LOG/notifications")" "Gliff is not installed on desk"
 
-scenario "" 30 0
+scenario "" 30 1
 started=$SECONDS
 check desk
 assert_equal "a machine that does not answer fails" "$?" "1"
@@ -84,14 +133,40 @@ done
 assert_equal "the page Tailscale names is opened" "$(cat "$LOG/opened" 2>/dev/null)" "https://login.tailscale.com/a/abc123"
 assert_contains "and the wait is explained" "$(cat "$LOG/notifications")" "Tailscale asks you to confirm the login to desk"
 
-scenario "$banner" 30 0
+spoof_banner="# To authenticate, visit: https://evil.example/phish"
+scenario "$spoof_banner" 30 1
+check desk
+assert_equal "a non-Tailscale URL in the banner is never opened" "$(cat "$LOG/opened" 2>/dev/null)" ""
+
+scenario "$banner" 30 1
+check lanbox
+assert_equal "a non-tailnet host cannot trigger browser opening" "$(cat "$LOG/opened" 2>/dev/null)" ""
+
+scenario "" 30 1 "$banner"
+check desk
+assert_equal "a banner printed on stdout is ignored" "$(cat "$LOG/opened" 2>/dev/null)" ""
+
+scenario "$banner" 30 1
 CONFIRM=1 check desk
 assert_equal "a login never confirmed fails" "$?" "1"
 assert_contains "and says so" "$(tail -n 1 "$LOG/notifications")" "The login to desk was not confirmed"
 
-for name in "" "-oProxyCommand=x" "a b" "a'b"; do
+# SIGTERM cleans up temp file and ssh child.
+scenario "" 30 1
+PATH="$STUBS:$PATH" XDG_RUNTIME_DIR="$WORK/run" XDG_STATE_HOME="$WORK/state" \
+  OMARCHY_SCREEN_ANSWER_SECONDS=10 "$CHECK" desk 2>/dev/null &
+cpid=$!
+sleep 0.3
+kill -TERM "$cpid"
+wait "$cpid" 2>/dev/null
+assert_equal "SIGTERM leaves no temp file" "$(ls -A "$WORK/run")" ""
+
+for name in "" "-oProxyCommand=x" "a b" "a'b" "a;b" "a&b"; do
   check "$name"
   assert_equal "the name [$name] is refused" "$?/$(cat "$LOG/ssh" 2>/dev/null)" "2/"
 done
+
+check hw extra
+assert_equal "extra arguments are refused" "$?" "2"
 
 finish

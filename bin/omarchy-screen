@@ -7,13 +7,7 @@
 
 BIN_DIR=$(dirname -- "$(realpath -- "${BASH_SOURCE[0]}")")
 
-case "${1:-}" in
-control | extend | present | machines)
-  command="$1"
-  shift
-  exec "$BIN_DIR/omarchy-screen-$command" "$@"
-  ;;
-*)
+usage() {
   cat <<USAGE
 Usage: omarchy-screen <command> [machine]
 
@@ -24,5 +18,20 @@ Usage: omarchy-screen <command> [machine]
 
 Without a machine, the menu asks for one. extend and present stop when run again.
 USAGE
+}
+
+case "${1:-}" in
+control | extend | present | machines)
+  command="$1"
+  shift
+  exec "$BIN_DIR/omarchy-screen-$command" "$@"
+  ;;
+"" | -h | --help)
+  usage
+  exit 0
+  ;;
+*)
+  usage >&2
+  exit 2
   ;;
 esac

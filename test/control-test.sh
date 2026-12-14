@@ -14,10 +14,20 @@ dispatch) printf '%s\n' "\$2" >>"$LOG/dispatch" ;;
 esac
 STUB
 stub pgrep <<STUB
+printf '%s\n' "\$*" >"$LOG/pgrep"
 [[ -e "$WORK/session" ]] && echo 4242
 STUB
 stub ps <<'STUB'
 echo "  777"
+STUB
+stub systemctl <<STUB
+case "\$*" in
+*is-active*omarchy-screen-extend-hw.service*) [[ -e "$WORK/sharing" ]] ;;
+*) exit 1 ;;
+esac
+STUB
+stub gliff <<'STUB'
+exit 0
 STUB
 stub omarchy-cmd-present <<STUB
 [[ -e "$WORK/has-launch-app" ]]
@@ -36,13 +46,20 @@ STUB
 
 stub ssh <<STUB
 for arg in "\$@"; do
-  [[ \$arg == -G ]] && exit 0
+  if [[ \$arg == -G ]]; then
+    echo "hostname 100.64.0.2"
+    echo "stricthostkeychecking ask"
+    exit 0
+  fi
 done
 if [[ -e "$WORK/unreachable" ]]; then
   echo "ssh: connect to host hw port 22: Connection timed out" >&2
   exit 255
 fi
 echo /usr/bin/gliff
+STUB
+stub omarchy-runs-tailscale <<'STUB'
+exit 0
 STUB
 stub omarchy-notification-send <<STUB
 printf '%s\n' "\$*" >>"$LOG/notifications"
@@ -62,21 +79,28 @@ control() {
 }
 
 control hw
-assert_equal "a machine not shown yet is opened in Gliff" "$(cat "$LOG/launched")" "-f uwsm-app -- gliff hw"
+assert_equal "a machine not shown yet is opened in Gliff" "$(cat "$LOG/launched")" "-f uwsm-app -- gliff -- hw"
 assert_equal "and nothing else is touched" "$(cat "$LOG/dispatch" 2>/dev/null)" ""
+assert_contains "pgrep is scoped to the current user" "$(cat "$LOG/pgrep")" "-u $(id -u)"
 
 control hw --private
-assert_equal "--private asks for a screen of its own" "$(cat "$LOG/launched")" "-f uwsm-app -- gliff --headless hw"
+assert_equal "--private asks for a screen of its own" "$(cat "$LOG/launched")" "-f uwsm-app -- gliff --headless -- hw"
 
 touch "$WORK/has-launch-app"
 control hw
-assert_equal "omarchy-launch-app is used where Omarchy has it" "$(cat "$LOG/launched")" "launch-app -- gliff hw"
+assert_equal "omarchy-launch-app is used where Omarchy has it" "$(cat "$LOG/launched")" "launch-app -- gliff -- hw"
 rm "$WORK/has-launch-app"
 
 window "hw — Gliff" >"$WORK/windows"
 control hw
 assert_equal "a machine already shown is focused" "$(cat "$LOG/dispatch")" 'hl.dsp.focus({ window = "address:0xabc" })'
 assert_equal "and no second Gliff starts" "$(cat "$LOG/launched" 2>/dev/null)" ""
+
+control hw --fullscreen
+log=$(cat "$LOG/dispatch" 2>/dev/null)
+assert_contains "--fullscreen on an existing window focuses it" "$log" 'hl.dsp.focus({ window = "address:0xabc" })'
+assert_contains "and makes it fullscreen" "$log" 'hl.dsp.window.fullscreen({ mode = "fullscreen", action = "set", window = "address:0xabc" })'
+assert_contains "and keeps it awake" "$log" 'hl.dsp.window.tag({ tag = "+noidle", window = "address:0xabc" })'
 
 window "mbp15 — Gliff" >"$WORK/windows"
 touch "$WORK/session"
@@ -85,7 +109,7 @@ assert_equal "a machine on a background tab is found by its session" "$(cat "$LO
 rm "$WORK/session"
 
 control hw
-assert_equal "another machine's window does not count" "$(cat "$LOG/launched")" "-f uwsm-app -- gliff hw"
+assert_equal "another machine's window does not count" "$(cat "$LOG/launched")" "-f uwsm-app -- gliff -- hw"
 
 rm "$WORK/windows"
 window "hw — Gliff" >"$WORK/opens"
@@ -95,15 +119,24 @@ assert_contains "--fullscreen fills this display" "$log" 'hl.dsp.window.fullscre
 assert_contains "and keeps it awake" "$log" 'hl.dsp.window.tag({ tag = "+noidle", window = "address:0xabc" })'
 rm "$WORK/windows" "$WORK/opens"
 
+touch "$WORK/sharing"
+control hw
+assert_equal "controlling a machine currently extended/presented to is refused" "$?/$(cat "$LOG/launched" 2>/dev/null)" "1/"
+assert_contains "with a clear reason" "$(cat "$LOG/notifications")" "This screen is being shown on hw"
+rm "$WORK/sharing"
+
 touch "$WORK/unreachable"
 control hw
 assert_equal "a machine that cannot be reached opens no window" "$?/$(cat "$LOG/launched" 2>/dev/null)" "1/"
 assert_contains "and the reason is given" "$(cat "$LOG/notifications")" "Could not reach hw"
 rm "$WORK/unreachable"
 
-for name in "-oProxyCommand=x" "a b" "a'b"; do
+for name in "" "-oProxyCommand=x" "a b" "a'b" "a;b"; do
   control "$name"
   assert_equal "the name [$name] is refused" "$?/$(cat "$LOG/launched" 2>/dev/null)" "2/"
 done
+
+control hw extra
+assert_equal "extra machine arguments are refused" "$?/$(cat "$LOG/launched" 2>/dev/null)" "2/"
 
 finish

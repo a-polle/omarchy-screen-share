@@ -8,22 +8,48 @@ MACHINES="$KIT_DIR/bin/omarchy-screen-machines"
 TAB=$'\t'
 
 tailnet() {
+  local magic="$1" dns_mode="${2:-full}"
+  if [[ $dns_mode == "empty" ]]; then
+    cat >"$WORK/tailscale.json" <<JSON
+{
+  "CurrentTailnet": {"MagicDNSEnabled": $magic},
+  "Self": {"HostName": "Here", "DNSName": "", "TailscaleIPs": ["100.64.0.1"], "OS": "linux", "Online": true},
+  "Peer": {
+    "a": {"ID": "p1", "HostName": "desk", "DNSName": "", "TailscaleIPs": ["100.64.0.2"], "OS": "linux", "Online": true},
+    "b": {"ID": "p2", "HostName": "ghost", "DNSName": "", "TailscaleIPs": [], "OS": "linux", "Online": true}
+  }
+}
+JSON
+    return
+  fi
+
   cat >"$WORK/tailscale.json" <<JSON
 {
-  "CurrentTailnet": {"MagicDNSEnabled": $1},
+  "MagicDNSSuffix": "tail1234.ts.net",
+  "CurrentTailnet": {"MagicDNSEnabled": $magic, "MagicDNSSuffix": "tail1234.ts.net"},
   "Self": {"HostName": "Here", "DNSName": "here.tail1234.ts.net.", "TailscaleIPs": ["100.64.0.1", "fd7a::1"], "OS": "linux", "Online": true},
   "Peer": {
-    "a": {"HostName": "desk", "DNSName": "desk.tail1234.ts.net.", "TailscaleIPs": ["100.64.0.2", "fd7a::2"], "OS": "linux", "Online": true},
-    "b": {"HostName": "lap", "DNSName": "lap.tail1234.ts.net.", "TailscaleIPs": ["100.64.0.3"], "OS": "linux", "Online": true},
-    "c": {"HostName": "phone", "DNSName": "phone.tail1234.ts.net.", "TailscaleIPs": ["100.64.0.4"], "OS": "android", "Online": true},
-    "d": {"HostName": "attic", "DNSName": "attic.tail1234.ts.net.", "TailscaleIPs": ["100.64.0.5"], "OS": "linux", "Online": false},
-    "e": {"HostName": "mac", "DNSName": "mac.tail1234.ts.net.", "TailscaleIPs": ["100.64.0.6"], "OS": "macOS", "Online": true}
+    "a": {"ID": "p1", "HostName": "desk", "DNSName": "desk.tail1234.ts.net.", "TailscaleIPs": ["100.64.0.2", "fd7a::2"], "OS": "linux", "Online": true},
+    "b": {"ID": "p2", "HostName": "lap", "DNSName": "lap.tail1234.ts.net.", "TailscaleIPs": ["100.64.0.3"], "OS": "linux", "Online": true},
+    "c": {"ID": "p3", "HostName": "phone", "DNSName": "phone.tail1234.ts.net.", "TailscaleIPs": ["100.64.0.4"], "OS": "android", "Online": true},
+    "d": {"ID": "p4", "HostName": "attic", "DNSName": "attic.tail1234.ts.net.", "TailscaleIPs": ["100.64.0.5"], "OS": "linux", "Online": false},
+    "e": {"ID": "p5", "HostName": "mac", "DNSName": "mac.tail1234.ts.net.", "TailscaleIPs": ["100.64.0.6"], "OS": "macOS", "Online": true},
+    "f": {"ID": "p6", "HostName": "desk", "DNSName": "desk.other9999.ts.net.", "TailscaleIPs": ["100.64.0.7"], "OS": "linux", "Online": true},
+    "g": {"ID": "p7", "HostName": "noip", "DNSName": "noip.tail1234.ts.net.", "TailscaleIPs": [], "OS": "linux", "Online": true}
   }
 }
 JSON
 }
 
+mkdir -p "$WORK/conf.d"
+cat >"$WORK/conf.d/extra.conf" <<'CONFIG'
+Host=incbox
+  HostName incbox.example.net
+CONFIG
+
 cat >"$WORK/ssh_config" <<'CONFIG'
+Include conf.d/*.conf
+
 Host *
   ServerAliveInterval 30
 
@@ -33,11 +59,20 @@ Host laptop lap-alt
 Host attic-box
   HostName attic
 
+Host work-desk
+  HostName desk.example.org
+
+Host external-here
+  HostName here.example.org
+
 Host server
   HostName server.example.org
 
 Host server-again
   HostName server.example.org
+
+Host alpha beta
+  User alex
 
 Host github.com
   User git
@@ -50,6 +85,9 @@ Host loop
 
 Host *.lab !bad
   User someone
+
+Host "quoted bad"
+  HostName 192.168.1.10
 
 Host nas
   HostName 192.168.1.9
@@ -80,13 +118,20 @@ list() {
 }
 
 tailnet true
-assert_equal "tailnet machines first, then the other ssh hosts" "$(list)" \
+out=$(list)
+assert_equal "tailnet machines first, then the other ssh hosts" "$out" \
   "laptop${TAB}tailnet
 desk${TAB}tailnet
+desk.other9999.ts.net${TAB}tailnet
+noip${TAB}tailnet
+incbox${TAB}ssh
+work-desk${TAB}ssh
+external-here${TAB}ssh
 server${TAB}ssh
+alpha${TAB}ssh
+beta${TAB}ssh
 nas${TAB}ssh"
 
-out=$(list)
 assert_lacks "a phone is not offered" "$out" "phone"
 assert_lacks "a Mac is not offered" "$out" "mac"
 assert_lacks "an offline tailnet machine is hidden, under its ssh name too" "$out" "attic"
@@ -95,15 +140,33 @@ assert_lacks "loopback is not offered" "$out" "loop"
 assert_lacks "a git forge is not offered" "$out" "github"
 assert_lacks "a second name for the same host is not offered" "$out" "server-again"
 assert_lacks "a pattern is not a machine" "$out" "lab"
+assert_lacks "quoted/invalid ssh aliases are skipped" "$out" "quoted"
+assert_contains "unrelated host sharing a peer first label stays ssh" "$out" "work-desk${TAB}ssh"
+assert_contains "unrelated host sharing local hostname stays ssh" "$out" "external-here${TAB}ssh"
+assert_contains "external tailnet peer uses full DNSName instead of colliding" "$out" "desk.other9999.ts.net${TAB}tailnet"
+assert_contains "Include and Host= syntax are read" "$out" "incbox${TAB}ssh"
+assert_contains "multi-host lines with distinct targets keep both" "$out" "beta${TAB}ssh"
 
 tailnet false
-assert_contains "without MagicDNS a tailnet machine goes by its address" "$(list)" "100.64.0.2${TAB}tailnet"
+out=$(list)
+assert_contains "without MagicDNS a tailnet machine goes by its address" "$out" "100.64.0.2${TAB}tailnet"
+assert_lacks "a peer with empty TailscaleIPs and no MagicDNS is skipped cleanly" "$out" "${TAB}tailnet
+${TAB}"
+
+tailnet false empty
+out=$(list /dev/null)
+assert_equal "empty DNSName does not crash jq and drops empty-IP peers" "$out" "100.64.0.2${TAB}tailnet"
 
 touch "$WORK/no-tailscale"
 assert_equal "without Tailscale, the ssh hosts alone" "$(list)" \
-  "laptop${TAB}ssh
+  "incbox${TAB}ssh
+laptop${TAB}ssh
 attic-box${TAB}ssh
+work-desk${TAB}ssh
+external-here${TAB}ssh
 server${TAB}ssh
+alpha${TAB}ssh
+beta${TAB}ssh
 nas${TAB}ssh"
 rm "$WORK/no-tailscale"
 

@@ -14,13 +14,36 @@
 # of that machine.
 
 set -uo pipefail
+shopt -u patsub_replacement 2>/dev/null || true
 
+GLYPH=$'\U000f0379'
 BIN_DIR=$(dirname -- "$(realpath -- "${BASH_SOURCE[0]}")")
 
-machine="" private=0 fullscreen=0
+machine="" saw_machine=0 private=0 fullscreen=0
 
 usage() {
   echo "Usage: omarchy-screen-control [machine] [--private] [--fullscreen]"
+}
+
+text() {
+  local key="$1" english="$2" out arg index=1
+  shift 2
+
+  out=$(omarchy-i18n "$key" "$@" 2>/dev/null) || out=""
+  if [[ -z $out || $out == "$key" ]]; then
+    out="$english"
+    for arg in "$@"; do
+      out="${out//%$index/$arg}"
+      index=$((index + 1))
+    done
+  fi
+  printf '%s' "$out"
+}
+
+fail() {
+  omarchy-notification-send -g "$GLYPH" -u critical "$1" "${2:-}"
+  echo "omarchy-screen: $1${2:+ ($2)}" >&2
+  exit 1
 }
 
 while (( $# > 0 )); do
@@ -35,20 +58,24 @@ while (( $# > 0 )); do
     usage >&2
     exit 2
     ;;
-  *) machine="$1" ;;
+  *)
+    if (( saw_machine )) || [[ -z $1 ]]; then
+      usage >&2
+      exit 2
+    fi
+    machine="$1"
+    saw_machine=1
+    ;;
   esac
   shift
 done
 
-if [[ -z $machine ]]; then
-  title=$(omarchy-i18n screen.controlTitle 2>/dev/null) || title=""
-  if [[ -z $title || $title == "screen.controlTitle" ]]; then
-    title="Control"
-  fi
+if (( ! saw_machine )); then
+  title=$(text screen.controlTitle "Control")
   machine=$("$BIN_DIR/omarchy-screen-machines" --pick "$title") || exit 0
 fi
 
-if [[ $machine == -* || $machine == *[[:space:]\'\"\\]* ]]; then
+if [[ -z $machine || $machine == -* || ! $machine =~ ^[A-Za-z0-9._:@%+~-]+$ ]]; then
   usage >&2
   exit 2
 fi
@@ -56,14 +83,15 @@ fi
 # The window that shows the machine, by its title or, when another tab is in
 # front, by the ssh session Gliff holds to it.
 window_showing() {
-  local address pid pattern
+  local address pid pattern uid
+  uid=$(id -u)
 
   address=$(hyprctl clients -j | jq -r --arg title "$1 — Gliff" \
     'first(.[] | select(.class == "gliff" and .title == $title) | .address) // empty')
 
   if [[ -z $address ]]; then
     pattern="^ssh .* -- $(printf '%s' "$1" | sed 's/[][\.*^$+?(){}|]/\\&/g') gliff-server --stdio"
-    pid=$(pgrep -f -- "$pattern" | head -n 1)
+    pid=$(pgrep -u "$uid" -f -- "$pattern" | head -n 1)
     if [[ -n $pid ]]; then
       pid=$(ps -o ppid= -p "$pid" | tr -d ' ')
       address=$(hyprctl clients -j | jq -r --argjson pid "${pid:-0}" \
@@ -74,11 +102,41 @@ window_showing() {
   printf '%s' "$address"
 }
 
+make_fullscreen() {
+  local address="$1"
+  # Nobody types on a machine that is being a screen: keep it awake.
+  hyprctl dispatch "hl.dsp.window.fullscreen({ mode = \"fullscreen\", action = \"set\", window = \"address:$address\" })" >/dev/null
+  hyprctl dispatch "hl.dsp.window.tag({ tag = \"+noidle\", window = \"address:$address\" })" >/dev/null
+}
+
+sharing_to() {
+  local escaped mode
+  escaped=$(systemd-escape -- "$1")
+  for mode in extend present; do
+    if systemctl --user is-active --quiet "omarchy-screen-$mode-$escaped.service" 2>/dev/null; then
+      return 0
+    fi
+  done
+  return 1
+}
+
 address=$(window_showing "$machine")
 
 if [[ -n $address ]]; then
   hyprctl dispatch "hl.dsp.focus({ window = \"address:$address\" })" >/dev/null
+  if (( fullscreen )); then
+    make_fullscreen "$address"
+  fi
 else
+  if sharing_to "$machine"; then
+    fail "$(text screen.alreadySharing "This screen is being shown on %1" "$machine")" \
+      "$(text screen.alreadySharingHint "Stop that first, or the two screens end up inside each other")"
+  fi
+
+  if ! command -v gliff >/dev/null 2>&1; then
+    fail "$(text screen.gliffMissingLocal "Gliff is not installed on this machine")"
+  fi
+
   "$BIN_DIR/omarchy-screen-check" "$machine" || exit 1
 
   args=()
@@ -88,9 +146,9 @@ else
 
   # omarchy-launch-app arrived after Omarchy 4.6.
   if omarchy-cmd-present omarchy-launch-app; then
-    omarchy-launch-app -- gliff "${args[@]}" "$machine"
+    omarchy-launch-app -- gliff "${args[@]}" -- "$machine"
   else
-    setsid -f uwsm-app -- gliff "${args[@]}" "$machine" >/dev/null 2>&1
+    setsid -f uwsm-app -- gliff "${args[@]}" -- "$machine" >/dev/null 2>&1
   fi
 
   if (( fullscreen )); then
@@ -101,9 +159,7 @@ else
     done
 
     if [[ -n $address ]]; then
-      # Nobody types on a machine that is being a screen: keep it awake.
-      hyprctl dispatch "hl.dsp.window.fullscreen({ mode = \"fullscreen\", action = \"set\", window = \"address:$address\" })" >/dev/null
-      hyprctl dispatch "hl.dsp.window.tag({ tag = \"+noidle\", window = \"address:$address\" })" >/dev/null
+      make_fullscreen "$address"
     fi
   fi
 fi

@@ -21,6 +21,10 @@ STATE="${XDG_STATE_HOME:-$HOME/.local/state}/omarchy/screen"
 # Hosts that take ssh for git, never a desktop.
 FORGES=" github.com gitlab.com bitbucket.org codeberg.org git.sr.ht ssh.dev.azure.com "
 
+valid_machine() {
+  [[ -n $1 && $1 != -* && $1 =~ ^[A-Za-z0-9._:@%+~-]+$ ]]
+}
+
 # A catalog string, or the English one on an Omarchy whose catalog does not have
 # the key yet (omarchy-i18n then prints the key itself).
 text() {
@@ -32,54 +36,115 @@ text() {
   printf '%s' "$out"
 }
 
-declare -A peer_of=() peer_online=() peer_os=() peer_address=() covered=() seen_target=() is_self=()
+declare -A peer_of=() peer_online=() peer_os=() peer_address=() covered=() seen_target=() is_self=() seen_peer=()
 peers=()
 
 read_tailnet() {
-  local status kind name ips online os magic ip
+  local status kind key name dns ips online os magic ip ip_list=()
 
   omarchy-runs-tailscale 2>/dev/null || return 0
   status=$(tailscale status --json 2>/dev/null) || return 0
 
-  while IFS=$'\t' read -r kind name ips online os magic; do
-    [[ -n $name ]] || continue
+  while IFS=$'\x1f' read -r kind key name dns ips online os magic; do
+    [[ -n $key ]] || continue
     if [[ $kind == "self" ]]; then
-      is_self[$name]=1
-      for ip in ${ips//,/ }; do
-        is_self[$ip]=1
+      [[ -n $name ]] && is_self[$name]=1
+      [[ -n $dns ]] && is_self[$dns]=1
+      IFS=, read -ra ip_list <<<"$ips"
+      for ip in "${ip_list[@]}"; do
+        [[ -n $ip ]] && is_self[$ip]=1
       done
     else
-      peers+=("$name")
-      peer_online[$name]="$online"
-      peer_os[$name]="$os"
-      peer_of[$name]="$name"
-      for ip in ${ips//,/ }; do
-        peer_of[$ip]="$name"
+      [[ -z ${seen_peer[$key]:-} ]] || continue
+      seen_peer[$key]=1
+      peers+=("$key")
+      peer_online[$key]="$online"
+      peer_os[$key]="$os"
+      [[ -n $name && -z ${peer_of[$name]:-} ]] && peer_of[$name]="$key"
+      [[ -n $dns ]] && peer_of[$dns]="$key"
+      IFS=, read -ra ip_list <<<"$ips"
+      for ip in "${ip_list[@]}"; do
+        [[ -n $ip ]] && peer_of[$ip]="$key"
       done
-      # Without MagicDNS only the address reaches the machine.
-      if [[ $magic == "true" ]]; then
-        peer_address[$name]="$name"
+      # Without MagicDNS only the address reaches the machine. Shared peers
+      # outside our MagicDNS suffix use their full DNS name or IP.
+      if [[ $magic == "true" && -n $name ]]; then
+        peer_address[$key]="$name"
+      elif [[ $magic == "true" && -n $dns ]]; then
+        peer_address[$key]="$dns"
       else
-        peer_address[$name]="${ips%%,*}"
+        peer_address[$key]="${ip_list[0]:-}"
       fi
     fi
   done < <(jq -r '
-    def short: (.DNSName // "" | split(".")[0] | ascii_downcase) as $dns
-      | if $dns != "" then $dns else (.HostName // "" | ascii_downcase) end;
     (.CurrentTailnet.MagicDNSEnabled // false) as $magic
-    | (.Self // {} | ["self", short, ((.TailscaleIPs // []) | join(",")), "", "", ""]),
-      (.Peer // {} | to_entries[] | .value
-        | ["peer", short, ((.TailscaleIPs // []) | join(",")), (.Online // false | tostring),
-           (.OS // "" | ascii_downcase), ($magic | tostring)])
-    | @tsv' <<<"$status" 2>/dev/null)
+    | (.MagicDNSSuffix // .CurrentTailnet.MagicDNSSuffix // "" | ascii_downcase | sub("\\.$"; "")) as $suffix
+    | def norm_dns: ((.DNSName // "") | ascii_downcase | sub("\\.$"; ""));
+      def short_name:
+        norm_dns as $d
+        | if $d != "" then
+            if ($suffix != "" and ($d | endswith("." + $suffix))) then
+              ($d | split(".")[0] // "")
+            elif ($suffix == "") then
+              ($d | split(".")[0] // "")
+            else
+              ""
+            end
+          else
+            ((.HostName // "") | ascii_downcase)
+          end;
+      def peer_key($idx):
+        ((.ID // .NodeID // "") | tostring) as $id
+        | if $id != "" then $id else (norm_dns + ":" + ((.HostName // "") | ascii_downcase) + ":" + ($idx | tostring)) end;
+    (.Self // {} | ["self", "self", short_name, norm_dns, ((.TailscaleIPs // []) | join(",")), "", "", ""]),
+    ((.Peer // {} | to_entries)[] | .key as $k | .value
+      | ["peer", peer_key($k), short_name, norm_dns, ((.TailscaleIPs // []) | join(",")),
+         (.Online // false | tostring), (.OS // "" | ascii_downcase), ($magic | tostring)])
+    | join("\u001f")' <<<"$status" 2>/dev/null)
 }
 
-# The first plain name on each Host line: the rest are other names for it.
+# Read plain Host names from an ssh config file and any files it Includes.
+read_ssh_config_file() {
+  local file="$1" base_dir line key rest pattern expanded
+  local -a patterns=() matches=()
+
+  [[ -r $file && -f $file ]] || return 0
+  [[ -z ${seen_cfg[$file]:-} ]] || return 0
+  seen_cfg[$file]=1
+  base_dir=$(dirname -- "$file")
+
+  while IFS= read -r line || [[ -n $line ]]; do
+    line="${line%%#*}"
+    line="${line#"${line%%[![:space:]]*}"}"
+    [[ -n $line ]] || continue
+
+    if [[ $line =~ ^([Ii][Nn][Cc][Ll][Uu][Dd][Ee])([[:space:]]+|=)(.*)$ ]]; then
+      rest="${BASH_REMATCH[3]}"
+      read -ra patterns <<<"$rest"
+      for pattern in "${patterns[@]}"; do
+        pattern="${pattern/#\~/$HOME}"
+        [[ $pattern == /* ]] || pattern="$base_dir/$pattern"
+        # shellcheck disable=SC2206 # intentional glob expansion for ssh Include
+        matches=($pattern)
+        for expanded in "${matches[@]}"; do
+          [[ -r $expanded && -f $expanded ]] && read_ssh_config_file "$expanded"
+        done
+      done
+    elif [[ $line =~ ^([Hh][Oo][Ss][Tt])([[:space:]]+|=)(.*)$ ]]; then
+      rest="${BASH_REMATCH[3]}"
+      read -ra patterns <<<"$rest"
+      for key in "${patterns[@]}"; do
+        if [[ $key != *[*?!]* ]] && valid_machine "$key"; then
+          printf '%s\n' "$key"
+        fi
+      done
+    fi
+  done <"$file"
+}
+
 ssh_aliases() {
-  [[ -r $SSH_CONFIG ]] || return 0
-  awk 'tolower($1) == "host" {
-    for (i = 2; i <= NF; i++) if ($i !~ /[*?!]/) { print $i; break }
-  }' "$SSH_CONFIG"
+  local -A seen_cfg=()
+  read_ssh_config_file "$SSH_CONFIG"
 }
 
 ssh_target() {
@@ -87,7 +152,7 @@ ssh_target() {
 }
 
 all_machines() {
-  local alias target peer name ssh_rows=()
+  local alias target target_clean peer key addr ssh_rows=()
 
   is_self[localhost]=1
   is_self[127.0.0.1]=1
@@ -97,23 +162,24 @@ all_machines() {
   read_tailnet
 
   while IFS= read -r alias; do
-    [[ -n $alias && $alias != -* ]] || continue
+    valid_machine "$alias" || continue
     target=$(ssh_target "$alias")
     [[ -n $target ]] || target="${alias,,}"
+    target_clean="${target%.}"
 
-    if [[ -n ${is_self[$target]:-} || -n ${is_self[${alias,,}]:-} || -n ${is_self[${target%%.*}]:-} ]]; then
+    if [[ -n ${is_self[$target_clean]:-} ]]; then
       continue
     fi
-    if [[ $FORGES == *" $target "* || $FORGES == *" ${alias,,} "* ]]; then
+    if [[ $FORGES == *" $target_clean "* || $FORGES == *" ${alias,,} "* ]]; then
       continue
     fi
-    if [[ -n ${seen_target[$target]:-} ]]; then
+    if [[ -n ${seen_target[$target_clean]:-} ]]; then
       continue
     fi
-    seen_target[$target]=1
+    seen_target[$target_clean]=1
 
-    # A tailnet machine by its address, its short name, or its full name.
-    peer="${peer_of[$target]:-${peer_of[${target%%.*}]:-}}"
+    # Match a tailnet machine only by its exact IP, exact full DNSName, or exact short name.
+    peer="${peer_of[$target_clean]:-}"
     if [[ -n $peer ]]; then
       if [[ -n ${covered[$peer]:-} ]]; then
         continue
@@ -127,14 +193,15 @@ all_machines() {
     fi
   done < <(ssh_aliases)
 
-  for name in "${peers[@]}"; do
-    if [[ -z ${covered[$name]:-} && ${peer_online[$name]} == "true" && ${peer_os[$name]} == "linux" ]]; then
-      printf '%s\ttailnet\n' "${peer_address[$name]}"
+  for key in "${peers[@]}"; do
+    addr="${peer_address[$key]:-}"
+    if [[ -z ${covered[$key]:-} && -n $addr && ${peer_online[$key]} == "true" && ${peer_os[$key]} == "linux" ]] && valid_machine "$addr"; then
+      printf '%s\ttailnet\n' "$addr"
     fi
   done
 
-  for name in "${ssh_rows[@]}"; do
-    printf '%s\tssh\n' "$name"
+  for addr in "${ssh_rows[@]}"; do
+    printf '%s\tssh\n' "$addr"
   done
 }
 
@@ -145,8 +212,8 @@ list_machines() {
   if [[ -r $STATE/last ]]; then
     read -r last <"$STATE/last" || true
   fi
-  all_machines | awk -F '\t' -v last="$last" '
-    $1 == last { print; next }
+  all_machines | LAST="$last" awk -F '\t' '
+    $1 == ENVIRON["LAST"] { print; next }
     { rest = rest $0 "\n" }
     END { printf "%s", rest }'
 }
@@ -155,6 +222,7 @@ pick_machine() {
   local prompt="$1" name source choice options=()
 
   while IFS=$'\t' read -r name source; do
+    [[ -n $name ]] || continue
     options+=("$GLYPH"$'\t'"$name"$'\t'"$source")
   done < <(list_machines)
 
