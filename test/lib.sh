@@ -9,6 +9,9 @@ LOG="$WORK/log"
 mkdir -p "$STUBS" "$LOG"
 trap 'rm -rf "$WORK"' EXIT
 
+# Settings from the machine running the tests must not change what they see.
+unset OMARCHY_SCREEN_VIDEO GLIFF_VIDEO OMARCHY_SCREEN_RETRIES OMARCHY_SCREEN_RETRY_SECONDS
+
 failures=0
 
 # stub <name> <<'BODY' : a command on the test PATH. $LOG is where stubs write
