@@ -1,0 +1,19 @@
+#!/bin/bash
+
+# Run every test file, or the ones named: test/run [machines relay ...]
+
+cd "$(dirname -- "$(realpath -- "${BASH_SOURCE[0]}")")" || exit 1
+
+status=0
+if (( $# > 0 )); then
+  files=("${@/%/-test.sh}")
+else
+  files=(*-test.sh)
+fi
+
+for file in "${files[@]}"; do
+  echo "$file"
+  bash "$file" || status=1
+done
+
+exit "$status"

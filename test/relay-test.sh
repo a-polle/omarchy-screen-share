@@ -1,0 +1,266 @@
+#!/bin/bash
+
+# omarchy-screen-relay: the script that runs on the other machine, and the
+# toggle and run halves on this one.
+
+source "$(dirname -- "$(realpath -- "${BASH_SOURCE[0]}")")/lib.sh"
+
+RELAY="$KIT_DIR/bin/omarchy-screen-relay"
+script=$("$RELAY" remote-script)
+
+mkdir -p "$WORK/home/.config/gliff" "$WORK/home/.config/hypr" "$WORK/run" "$WORK/tmp" "$WORK/empty"
+touch "$WORK/home/.config/gliff/config.toml" "$WORK/home/.config/.hidden"
+
+# --- the script for the other machine ---------------------------------------
+
+assert_lacks "the remote script holds no single quote" "$script" "'"
+assert_lacks "the remote script holds no backslash" "$script" "\\"
+sh -n -c "$script" 2>/dev/null
+assert_equal "the remote script parses as sh" "$?" "0"
+
+stub hyprctl <<STUB
+case "\$1" in
+version) exit 0 ;;
+clients) for p in /proc/[0-9]*; do echo "	pid: \${p#/proc/}"; done ;;
+dispatch) printf '%s\n' "\$2" >>"$LOG/dispatch" ;;
+esac
+STUB
+stub omarchy-hyprland-session-locked <<STUB
+[[ -e "$WORK/locked" ]]
+STUB
+
+# Stands in for gliff: asks ssh the question the real one asks first, then
+# talks through "ssh" as it would to a gliff-server.
+stub gliff <<STUB
+printf '%s\n' "\$*" >"$LOG/gliff-args"
+printf '%s %s\n' "\$HYPRLAND_INSTANCE_SIGNATURE" "\$WAYLAND_DISPLAY" >"$LOG/gliff-session"
+ls -A "\$XDG_CONFIG_HOME" | sort | tr '\n' ' ' >"$LOG/gliff-config"
+host="\${!#}"
+ssh -G -- "\$host" >"$LOG/probe-out" 2>&1 </dev/null
+echo "\$?" >"$LOG/probe-status"
+coproc FAR { exec ssh -T -o Compression=no -- "\$host" gliff-server --stdio; }
+echo "from-gliff" >&"\${FAR[1]}"
+read -r line <&"\${FAR[0]}"
+echo "\$line" >"$LOG/received"
+if [[ -e "$WORK/linger" ]]; then
+  exec sleep 30
+fi
+STUB
+
+# remote <mode> : run the script as sshd would, a gliff-server's first words on
+# its stdin, which stays open until the gliff has heard them.
+remote() {
+  rm -f "$LOG"/*
+  {
+    printf 'from-server\n'
+    for _ in {1..100}; do
+      [[ -e $LOG/received ]] && break
+      sleep 0.05
+    done
+  } | env "${session[@]}" PATH="$STUBS:$PATH" HOME="$WORK/home" XDG_CONFIG_HOME="$WORK/home/.config" \
+    TMPDIR="$WORK/tmp" sh -c "$script" omarchy-screen "$1" here
+}
+
+dispatched() {
+  for _ in {1..60}; do
+    [[ $(wc -l <"$LOG/dispatch" 2>/dev/null) == 2 ]] && break
+    sleep 0.05
+  done
+  cat "$LOG/dispatch" 2>/dev/null
+}
+
+session=(HYPRLAND_INSTANCE_SIGNATURE=abc WAYLAND_DISPLAY=wayland-7 XDG_RUNTIME_DIR="$WORK/run")
+
+out=$(remote extend)
+assert_equal "extend: the script ends as the gliff does" "$?" "0"
+assert_equal "ssh -G is answered at once, with nothing" "$(cat "$LOG/probe-status")/$(cat "$LOG/probe-out")" "0/"
+assert_equal "the gliff hears the gliff-server" "$(cat "$LOG/received")" "from-server"
+assert_equal "the gliff-server hears the gliff" "$out" "from-gliff"
+assert_equal "extend asks for a screen of its own" "$(cat "$LOG/gliff-args")" "--headless here"
+assert_equal "the gliff sees the config without its own" "$(cat "$LOG/gliff-config")" ".hidden hypr "
+log=$(dispatched)
+assert_contains "the window goes fullscreen" "$log" "hl.dsp.window.fullscreen({ mode = [[fullscreen]], action = [[set]], window = [[pid:"
+assert_contains "the window is kept awake" "$log" "hl.dsp.window.tag({ tag = [[+noidle]], window = [[pid:"
+assert_equal "nothing is left in the temp directory" "$(ls -A "$WORK/tmp")" ""
+assert_equal "the real gliff config is untouched" "$(ls -A "$WORK/home/.config/gliff")" "config.toml"
+
+out=$(remote present)
+assert_equal "present mirrors: no --headless" "$(cat "$LOG/gliff-args")" "here"
+
+touch "$WORK/linger"
+remote extend >/dev/null
+assert_equal "when the stream ends, the gliff is closed" "$?" "143"
+assert_equal "and nothing is left in the temp directory" "$(ls -A "$WORK/tmp")" ""
+rm "$WORK/linger"
+
+touch "$WORK/locked"
+remote extend >/dev/null
+assert_equal "a locked machine refuses with status 3" "$?" "3"
+assert_equal "and starts no gliff" "$(ls "$LOG")" ""
+rm "$WORK/locked"
+
+env -u HYPRLAND_INSTANCE_SIGNATURE -u WAYLAND_DISPLAY XDG_RUNTIME_DIR="$WORK/empty" PATH="$STUBS:$PATH" \
+  sh -c "$script" omarchy-screen extend here </dev/null >/dev/null
+assert_equal "no Hyprland session: status 4" "$?" "4"
+
+if command -v python3 >/dev/null 2>&1; then
+  mkdir -p "$WORK/found/hypr/xyz"
+  python3 -c 'import socket, sys; socket.socket(socket.AF_UNIX).bind(sys.argv[1])' "$WORK/found/hypr/xyz/.socket.sock"
+  printf '1234\nwayland-3\n' >"$WORK/found/hypr/xyz/hyprland.lock"
+  rm -f "$LOG"/*
+  {
+    printf 'from-server\n'
+    for _ in {1..100}; do
+      [[ -e $LOG/received ]] && break
+      sleep 0.05
+    done
+  } | env -u HYPRLAND_INSTANCE_SIGNATURE -u WAYLAND_DISPLAY XDG_RUNTIME_DIR="$WORK/found" PATH="$STUBS:$PATH" \
+    HOME="$WORK/home" XDG_CONFIG_HOME="$WORK/home/.config" TMPDIR="$WORK/tmp" \
+    sh -c "$script" omarchy-screen present here >/dev/null
+  assert_equal "over ssh the running session is found" "$(cat "$LOG/gliff-session" 2>/dev/null)" "xyz wayland-3"
+fi
+
+# --- toggle ------------------------------------------------------------------
+
+stub systemctl <<STUB
+printf '%s\n' "\$*" >>"$LOG/systemctl"
+case "\$*" in
+*is-active*) [[ -e "$WORK/active" ]] ;;
+*list-units*) [[ -e "$WORK/active" ]] && echo "omarchy-screen-extend-hw.service loaded active running Omarchy screen" ;;
+esac
+STUB
+stub systemd-run <<STUB
+printf '%s\n' "\$*" >"$LOG/systemd-run"
+STUB
+stub ssh <<STUB
+for arg in "\$@"; do
+  if [[ \$arg == -G ]]; then
+    echo "stricthostkeychecking ask"
+    exit 0
+  fi
+done
+printf '%s\n' "\$*" >>"$LOG/ssh"
+if [[ -e "$WORK/ssh-run" ]]; then
+  read -r line
+  echo "\$line" >"$LOG/far-received"
+  echo "far-hello"
+fi
+if [[ -e "$WORK/ssh-output" ]]; then
+  cat "$WORK/ssh-output" >&2
+fi
+exit "\$(cat "$WORK/ssh-status" 2>/dev/null || echo 0)"
+STUB
+stub pgrep <<STUB
+[[ -e "$WORK/viewing" ]]
+STUB
+stub omarchy-notification-send <<STUB
+printf '%s\n' "\$*" >>"$LOG/notifications"
+STUB
+stub omarchy-i18n <<STUB
+if [[ -e "$WORK/catalog" ]]; then
+  key="\$1"
+  shift
+  echo "translated \$key \$*"
+else
+  echo "\$1"
+fi
+STUB
+stub hostname <<'STUB'
+echo here
+STUB
+
+relay() {
+  rm -f "$LOG"/*
+  PATH="$STUBS:$PATH" XDG_RUNTIME_DIR="$WORK/run" "$RELAY" "$@" 2>"$LOG/stderr"
+}
+
+relay toggle extend hw
+assert_equal "toggle starts" "$?" "0"
+assert_contains "in a unit named for the mode and machine" "$(cat "$LOG/systemd-run")" "--unit=omarchy-screen-extend-hw.service"
+assert_contains "that runs the relay" "$(cat "$LOG/systemd-run")" "omarchy-screen-relay run extend hw"
+assert_contains "after asking the machine for gliff" "$(cat "$LOG/ssh")" "-- hw command -v gliff"
+assert_contains "trusting a new host key as gliff does" "$(cat "$LOG/ssh")" "StrictHostKeyChecking=accept-new"
+
+relay toggle present my-desk.lan
+assert_contains "a machine name is escaped for the unit" "$(cat "$LOG/systemd-run")" '--unit=omarchy-screen-present-my\x2ddesk.lan.service'
+
+touch "$WORK/active"
+relay toggle extend hw
+assert_contains "toggle stops what runs" "$(cat "$LOG/systemctl")" "--user stop omarchy-screen-extend-hw.service"
+assert_equal "and starts nothing" "$(cat "$LOG/systemd-run" 2>/dev/null)" ""
+relay toggle extend
+assert_contains "without a machine it stops whatever runs in that mode" "$(cat "$LOG/systemctl")" "--user stop omarchy-screen-extend-hw.service"
+rm "$WORK/active"
+
+relay toggle extend hw --stop
+assert_equal "--stop with nothing running is quiet" "$?/$(cat "$LOG/systemd-run" 2>/dev/null)" "0/"
+
+echo 255 >"$WORK/ssh-status"
+echo "alex@hw: Permission denied (publickey)." >"$WORK/ssh-output"
+relay toggle extend hw
+assert_equal "a refused key fails" "$?" "1"
+assert_contains "and is named" "$(cat "$LOG/notifications")" "hw does not accept this machine's SSH key"
+assert_equal "and starts nothing" "$(cat "$LOG/systemd-run" 2>/dev/null)" ""
+
+echo "ssh: connect to host hw port 22: Connection timed out" >"$WORK/ssh-output"
+relay toggle extend hw
+assert_contains "an unreachable machine is named, with ssh's reason" "$(cat "$LOG/notifications")" "Could not reach hw ssh: connect to host hw port 22: Connection timed out"
+
+echo 1 >"$WORK/ssh-status"
+rm "$WORK/ssh-output"
+relay toggle extend hw
+assert_contains "a machine without gliff is named" "$(cat "$LOG/notifications")" "Gliff is not installed on hw"
+echo 0 >"$WORK/ssh-status"
+
+touch "$WORK/viewing"
+relay toggle present hw
+assert_equal "a machine shown in a window here is refused" "$?" "1"
+assert_contains "with the reason" "$(cat "$LOG/notifications")" "hw is shown in a window here"
+rm "$WORK/viewing"
+
+touch "$WORK/catalog" "$WORK/viewing"
+relay toggle present hw
+assert_contains "the catalog's words are used when it has them" "$(cat "$LOG/notifications")" "translated screen.insideItself hw"
+rm "$WORK/catalog" "$WORK/viewing"
+
+for name in "-oProxyCommand=x" "a b" "a'b" 'a\b'; do
+  relay toggle extend "$name"
+  assert_equal "the name [$name] is refused" "$?/$(cat "$LOG/systemd-run" 2>/dev/null)" "2/"
+done
+assert_contains "usage names the command that was typed" "$(cat "$LOG/stderr")" "omarchy-screen-extend [machine] [--stop]"
+
+# --- run ---------------------------------------------------------------------
+
+stub gliff-server <<STUB
+printf '%s\n' "\$*" >"$LOG/server-args"
+echo "server-hello"
+cat >"$LOG/server-heard"
+STUB
+touch "$WORK/ssh-run"
+
+run_with_status() {
+  echo "$1" >"$WORK/ssh-status"
+  relay run "${2:-extend}" hw
+}
+
+run_with_status 0
+assert_equal "run ends with ssh's status" "$?" "0"
+assert_equal "extend serves a screen of its own" "$(cat "$LOG/server-args")" "--stdio --headless"
+assert_equal "the far side hears the server" "$(cat "$LOG/far-received")" "server-hello"
+assert_equal "the server hears the far side, then ends" "$(cat "$LOG/server-heard")" "far-hello"
+assert_contains "the far side is told the mode and this machine's name" "$(cat "$LOG/ssh")" "omarchy-screen extend here"
+assert_contains "a window closed there is reported" "$(cat "$LOG/notifications")" "The screen on hw was closed"
+
+run_with_status 0 present
+assert_equal "present serves the screen in use" "$(cat "$LOG/server-args")" "--stdio --output auto"
+
+run_with_status 3
+assert_contains "a locked machine is reported" "$(cat "$LOG/notifications")" "hw is locked"
+run_with_status 4
+assert_contains "a machine nobody is logged in on is reported" "$(cat "$LOG/notifications")" "Nobody is logged in on hw"
+echo "Connection to hw closed by remote host." >"$WORK/ssh-output"
+run_with_status 255
+assert_contains "a lost connection is reported, with ssh's reason" "$(cat "$LOG/notifications")" "Lost the connection to hw Connection to hw closed by remote host."
+assert_equal "no error file is left behind" "$(ls -A "$WORK/run")" ""
+
+finish
