@@ -1,0 +1,305 @@
+#!/bin/bash
+
+# Install the omarchy-screen commands for this user, and their rows in the
+# Omarchy menu under Trigger > Share > Screen.
+#
+#   ./install.sh              install, or update an earlier install
+#   ./install.sh --check      say what is missing on this machine; change nothing
+#   ./install.sh --dry-run    say what would change; change nothing
+#   ./install.sh --uninstall  take out exactly what install put in
+#
+# Only two places are written: the commands go to ~/.local/bin and the menu
+# rows go, between two marker lines, into
+# ~/.config/omarchy/extensions/omarchy-menu.jsonc (backed up first).
+
+set -euo pipefail
+
+KIT_DIR=$(dirname -- "$(realpath -- "${BASH_SOURCE[0]}")")
+BIN_DIR="${OMARCHY_SCREEN_BIN_DIR:-$HOME/.local/bin}"
+MENU_FILE="${OMARCHY_SCREEN_MENU_FILE:-$HOME/.config/omarchy/extensions/omarchy-menu.jsonc}"
+OMARCHY_DIR="${OMARCHY_PATH:-/usr/share/omarchy}"
+
+COMMANDS=(
+  omarchy-screen
+  omarchy-screen-control
+  omarchy-screen-extend
+  omarchy-screen-present
+  omarchy-screen-relay
+  omarchy-screen-machines
+)
+NEEDED=(gliff gliff-server ssh jq hyprctl systemd-run systemd-escape omarchy-menu-select omarchy-notification-send)
+
+BLOCK_BEGIN="// >>> omarchy-screen-share"
+BLOCK_END="// <<< omarchy-screen-share"
+CREATED_NOTE="(this file was created for it)"
+
+# The rows hide themselves once Omarchy ships the commands itself.
+GUARD="[[ ! -x \$OMARCHY_PATH/bin/omarchy-screen-control ]]"
+
+mode="install" dry_run=0
+
+usage() {
+  echo "Usage: install.sh [--check | --dry-run | --uninstall]"
+}
+
+for arg in "$@"; do
+  case "$arg" in
+  --check) mode="check" ;;
+  --dry-run) dry_run=1 ;;
+  --uninstall) mode="uninstall" ;;
+  -h | --help)
+    usage
+    exit 0
+    ;;
+  *)
+    usage >&2
+    exit 2
+    ;;
+  esac
+done
+
+say() {
+  if (( dry_run )); then
+    echo "would: $*"
+  else
+    echo "$*"
+  fi
+}
+
+# The file as the Omarchy menu reads it: full-line // comments and trailing
+# commas are dropped, and what is left has to be one JSON object.
+menu_json() {
+  sed -E '/^[[:space:]]*\/\//d' "$1" | sed -Ez 's/,([[:space:]]*[]}])/\1/g'
+}
+
+menu_valid() {
+  menu_json "$1" | jq -e 'type == "object"' >/dev/null 2>&1
+}
+
+has_block() {
+  grep -qF -- "$BLOCK_BEGIN" "$1" 2>/dev/null
+}
+
+# Prints the file without the block, or with $2 as one line in its place.
+# Refuses a block that is not whole, since cutting from a lone marker would
+# take rows that are not ours.
+without_block() {
+  local file="$1" line="${2:-}" begins ends first last
+
+  begins=$(grep -cF -- "$BLOCK_BEGIN" "$file" || true)
+  ends=$(grep -cF -- "$BLOCK_END" "$file" || true)
+  first=$(grep -nF -- "$BLOCK_BEGIN" "$file" | head -n 1 | cut -d: -f1)
+  last=$(grep -nF -- "$BLOCK_END" "$file" | head -n 1 | cut -d: -f1)
+
+  if (( begins != 1 || ends != 1 || first >= last )); then
+    echo "install.sh: the omarchy-screen-share markers in $file are not a whole block. Fix or remove them by hand." >&2
+    return 1
+  fi
+
+  head -n "$((first - 1))" "$file"
+  if [[ -n $line ]]; then
+    printf '%s\n' "$line"
+  fi
+  tail -n "+$((last + 1))" "$file"
+}
+
+row() {
+  local id="$1" icon="$2" label="$3" description="$4" action="${5:-}"
+
+  printf '  "%s": ' "$id"
+  jq -cn --arg icon "$icon" --arg label "$label" --arg description "$description" \
+    --arg when "$GUARD" --arg action "$action" \
+    '{icon: $icon, label: $label}
+     + (if $description != "" then {description: $description} else {} end)
+     + {when: $when}
+     + (if $action != "" then {action: $action} else {} end)' | sed 's/$/,/'
+}
+
+# $1 is "comma" when the row before the block does not end with one.
+block() {
+  local note="${2:-}"
+
+  printf '  %s: added by its install.sh, removed by its uninstall.sh%s\n' "$BLOCK_BEGIN" "${note:+ $note}"
+  if [[ ${1:-} == "comma" ]]; then
+    printf '  ,\n'
+  fi
+  row trigger.share.screen $'\U000f0379' "Screen" ""
+  row trigger.share.screen.control $'\U000f08b9' "Control" \
+    "Use another machine's desktop from here" "$BIN_DIR/omarchy-screen-control"
+  row trigger.share.screen.extend $'\U000f037a' "Extend" \
+    "Use another machine's display as one more monitor" "$BIN_DIR/omarchy-screen-extend"
+  row trigger.share.screen.present $'\U000f0428' "Present" \
+    "Show this screen on another machine's display" "$BIN_DIR/omarchy-screen-present"
+  printf '  %s\n' "$BLOCK_END"
+}
+
+# Prints the menu file with the block placed before the brace that closes it.
+with_block() {
+  local file="$1" close before comma=""
+
+  close=$(grep -nE '^[[:space:]]*\}[[:space:]]*$' "$file" | tail -n 1 | cut -d: -f1)
+  if [[ -z $close ]]; then
+    echo "install.sh: found no closing brace on a line of its own in $file." >&2
+    return 1
+  fi
+
+  before=$(head -n "$((close - 1))" "$file" | sed -E '/^[[:space:]]*\/\//d' | tr -d '[:space:]')
+  if [[ -n $before && ${before: -1} != "{" && ${before: -1} != "," ]]; then
+    comma="comma"
+  fi
+
+  head -n "$((close - 1))" "$file"
+  block "$comma"
+  tail -n "+$close" "$file"
+}
+
+check() {
+  local command missing=0
+
+  for command in "${NEEDED[@]}"; do
+    if command -v "$command" >/dev/null 2>&1; then
+      printf '  ok       %s\n' "$command"
+    else
+      printf '  missing  %s\n' "$command"
+      missing=1
+    fi
+  done
+
+  if [[ ":$PATH:" != *":$BIN_DIR:"* ]]; then
+    printf '  note     %s is not on PATH: the menu rows work, typing the commands needs the full path\n' "$BIN_DIR"
+  fi
+  if [[ -x $BIN_DIR/omarchy-screen-control ]]; then
+    printf '  note     installed in %s\n' "$BIN_DIR"
+  fi
+
+  return "$missing"
+}
+
+install_commands() {
+  local command
+
+  say "copy ${#COMMANDS[@]} commands to $BIN_DIR"
+  (( dry_run )) && return 0
+
+  mkdir -p "$BIN_DIR"
+  for command in "${COMMANDS[@]}"; do
+    install -m 755 "$KIT_DIR/bin/$command" "$BIN_DIR/$command"
+  done
+}
+
+install_menu() {
+  local new base
+
+  new=$(mktemp)
+  base=$(mktemp)
+  trap 'rm -f "$new" "$base"' RETURN
+
+  if [[ ! -e $MENU_FILE ]]; then
+    {
+      echo "{"
+      block "" "$CREATED_NOTE"
+      echo "}"
+    } >"$new"
+    say "create $MENU_FILE with the Screen rows"
+    if (( ! dry_run )); then
+      mkdir -p "$(dirname -- "$MENU_FILE")"
+      cat "$new" >"$MENU_FILE"
+    fi
+    return 0
+  fi
+
+  if has_block "$MENU_FILE"; then
+    without_block "$MENU_FILE" >"$base"
+  else
+    cat "$MENU_FILE" >"$base"
+  fi
+
+  if ! with_block "$base" >"$new" || ! menu_valid "$new"; then
+    echo "install.sh: could not add the rows to $MENU_FILE and keep it readable; it is unchanged." >&2
+    echo "The commands work without them. To have them in the menu, add by hand:" >&2
+    block "" >&2
+    return 1
+  fi
+
+  if cmp -s "$new" "$MENU_FILE"; then
+    echo "menu rows are already in $MENU_FILE"
+    return 0
+  fi
+
+  say "add the Screen rows to $MENU_FILE (backup beside it)"
+  if (( ! dry_run )); then
+    cp -p -- "$MENU_FILE" "$MENU_FILE.bak.$(date +%Y%m%d-%H%M%S)"
+    cat "$new" >"$MENU_FILE"
+  fi
+}
+
+uninstall_menu() {
+  local new
+
+  [[ -e $MENU_FILE ]] && has_block "$MENU_FILE" || return 0
+
+  new=$(mktemp)
+  trap 'rm -f "$new"' RETURN
+  without_block "$MENU_FILE" >"$new"
+
+  # Rows added below the block since then may lean on the comma that came with it.
+  if menu_valid "$MENU_FILE" && ! menu_valid "$new"; then
+    without_block "$MENU_FILE" "  ," >"$new"
+    if ! menu_valid "$new"; then
+      echo "install.sh: could not take the rows out of $MENU_FILE and keep it readable; remove the marked block by hand." >&2
+      return 1
+    fi
+  fi
+
+  if grep -qF -- "$CREATED_NOTE" "$MENU_FILE" && [[ $(tr -d '[:space:]' <"$new") == "{}" ]]; then
+    say "remove $MENU_FILE (install created it, and nothing else is in it)"
+    (( dry_run )) || rm -f -- "$MENU_FILE"
+  else
+    say "remove the Screen rows from $MENU_FILE"
+    (( dry_run )) || cat "$new" >"$MENU_FILE"
+  fi
+}
+
+uninstall_commands() {
+  local command units
+
+  mapfile -t units < <(systemctl --user list-units --type=service --state=active --plain --no-legend \
+    'omarchy-screen-*' 2>/dev/null | awk '{ print $1 }')
+  if (( ${#units[@]} > 0 )); then
+    say "stop ${units[*]}"
+    (( dry_run )) || systemctl --user stop "${units[@]}" || true
+  fi
+
+  for command in "${COMMANDS[@]}"; do
+    if [[ -e $BIN_DIR/$command ]]; then
+      say "remove $BIN_DIR/$command"
+      (( dry_run )) || rm -f -- "$BIN_DIR/$command"
+    fi
+  done
+}
+
+case "$mode" in
+check)
+  check
+  ;;
+uninstall)
+  uninstall_menu
+  uninstall_commands
+  ;;
+install)
+  if [[ -x $OMARCHY_DIR/bin/omarchy-screen-control ]]; then
+    echo "Omarchy ships these commands now: use 'omarchy screen control|extend|present'." >&2
+    echo "Run ./uninstall.sh if an earlier install of this kit is still here." >&2
+    exit 1
+  fi
+
+  if ! check >/dev/null; then
+    echo "Some of what the commands need is missing here:"
+    check | grep missing || true
+  fi
+
+  install_commands
+  install_menu
+  (( dry_run )) || echo "Done. Try: omarchy-screen control <machine>"
+  ;;
+esac
