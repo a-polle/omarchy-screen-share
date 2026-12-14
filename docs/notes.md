@@ -62,18 +62,20 @@ ended. Measured that way, the window is gone when the stop command returns,
 about half a second after it was given. The unit runs with `KillMode=mixed` so
 that systemd signals only the relay and leaves this order to it.
 
-**On Ivy Bridge graphics the server can stall.** With the 2012 MacBook Air
-serving (extend onto the other laptop, 2520x1680), `gliff-server` 0.5.1 stopped
-sending frames in three of four runs: its main thread sat in the kernel's
-`i915_request_wait_timeout` and stayed there, deaf to SIGTERM and to the end of
-its stream. The picture on the other machine freezes, and the server's
-`gliff-N` screen outlives it. In one run this followed the server scaling the
-stream down for a slow link. With `GLIFF_VIDEO=cpu` the same runs went through
-and stopped in under a second. `gliff-probe` passes on this machine, so the
-probe does not catch it. This is Gliff's to fix; here a stop waits three
-seconds for the server, then kills it and removes the screen it made (tried
-for real by freezing the server with SIGSTOP: the stop took 3.5 s and left
-nothing).
+**Ivy Bridge graphics cannot serve a big screen.** With the 2012 MacBook Air
+serving a screen sized for the other laptop (extend, 2520x1680), `gliff-server`
+0.5.1 on its GPU pipeline ground to a halt in four of five runs: its main
+thread was in the kernel's `i915_request_wait_timeout` nearly every time it was
+looked at, one run queued no frame for over twenty seconds, and it did not
+react to SIGTERM or to the end of its stream for as long as it was left (20 s).
+The picture on the other machine freezes, and the server's `gliff-N` screen
+outlives it. With `GLIFF_VIDEO=cpu` the same run went through and stopped in
+under a second. Serving its own 1366x768 screen on the GPU (the other laptop
+controlling it) was fine. `gliff-probe` passes on this machine, so the probe
+does not catch it. This is Gliff's to fix; here a stop waits three seconds for
+the server, then kills it and removes the screen it made. That path was tried
+both with the real stall (4.4 s, nothing left) and by freezing a healthy
+server with SIGSTOP (3.5 s, nothing left).
 
 **Headless output names cost workspaces.** Each new output name gets a block of
 ten workspaces in `~/.local/state/omarchy/monitors/workspaces`, and the row
