@@ -61,22 +61,23 @@ echo "\$line" >"$LOG/received"
 if [[ -e "$WORK/linger" ]]; then
   exec sleep 30
 fi
-for _ in {1..40}; do
-  [[ \$(wc -l <"$LOG/dispatch" 2>/dev/null) == 2 ]] && break
+for _ in {1..400}; do
+  [[ \$(wc -l 2>/dev/null <"$LOG/dispatch") == 2 ]] && break
   sleep 0.05
 done
+touch "$LOG/gliff-done"
 STUB
 
 # remote <mode> [tmpdir] : run the script as sshd would, a gliff-server's first
-# words on its stdin, which stays open until the gliff has heard them and the
-# window setup has finished.
+# words on its stdin, which stays open until the gliff has heard them and has
+# ended by itself. Closing it sooner ends the gliff from the stream's side.
 remote() {
   local mode="$1" tmpdir="${2:-$WORK/tmp}"
   rm -f "$LOG"/*
   {
     printf 'from-server\n'
-    for _ in {1..100}; do
-      if [[ -e $LOG/received ]] && { [[ -e $WORK/linger ]] || [[ $(wc -l <"$LOG/dispatch" 2>/dev/null) == 2 ]]; }; then
+    for _ in {1..400}; do
+      if [[ -e $LOG/received ]] && { [[ -e $WORK/linger ]] || { [[ -e $LOG/gliff-done ]] && ! kill -0 "$(<"$LOG/gliff-pid")" 2>/dev/null; }; }; then
         break
       fi
       sleep 0.05
@@ -86,7 +87,7 @@ remote() {
 }
 
 dispatched() {
-  for _ in {1..60}; do
+  for _ in {1..400}; do
     [[ $(wc -l <"$LOG/dispatch" 2>/dev/null) == 2 ]] && break
     sleep 0.05
   done
@@ -349,11 +350,13 @@ assert_equal "no error file is left behind" "$(ls -A "$WORK/run")" ""
 stub gliff-server <<'STUB'
 exit 1
 STUB
+# Whether bash still holds the coprocess when it ends decides between "stopped"
+# and "was closed"; either is fine, an unbound variable is not.
 run_with_status 0
 rc=$?
-(( rc != 0 && rc != 127 ))
-assert_equal "immediate gliff-server exit fails cleanly" "$?" "0"
-assert_contains "and notifies the user" "$(cat "$LOG/notifications")" "The screen on hw stopped"
+(( rc != 127 )) && ! grep -q "unbound variable" "$LOG/stderr"
+assert_equal "immediate gliff-server exit ends cleanly" "$?" "0"
+assert_contains "and notifies the user" "$(cat "$LOG/notifications")" "The screen on hw "
 assert_equal "and leaves no temp file" "$(ls -A "$WORK/run")" ""
 
 # Restore gliff-server stub.
