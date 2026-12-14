@@ -78,14 +78,14 @@ action=$(sed -E '/^[[:space:]]*\/\//d' "$MENU" | sed -Ez 's/,([[:space:]]*[]}])/
 assert_equal "a row runs the installed command by its full path" "$action" "$BIN/omarchy-screen-control"
 checked=$(sed -E '/^[[:space:]]*\/\//d' "$MENU" | sed -Ez 's/,([[:space:]]*[]}])/\1/g' | jq -r '."trigger.share.screen.extend".checked')
 assert_equal "a row that toggles is ticked while its mode runs" "$checked" "systemctl --user is-active --quiet 'omarchy-screen-extend-*.service'"
-[[ -x $BIN/omarchy-screen && -x $BIN/omarchy-screen-relay && -x $BIN/omarchy-screen-machines && -x $BIN/omarchy-screen-check ]]
-assert_equal "the commands are installed" "$?" "0"
+installed=$(cd "$BIN" && ls | tr '\n' ' ')
+assert_equal "the commands are installed" "$installed" \
+  "omarchy-screen omarchy-screen-check omarchy-screen-control omarchy-screen-extend omarchy-screen-machines omarchy-screen-present omarchy-screen-relay "
 assert_equal "the installed command runs" "$("$BIN/omarchy-screen-extend" --help)" "Usage: omarchy-screen-extend [machine] [--stop]"
 
 kit uninstall.sh --dry-run >/dev/null
 assert_equal "uninstall --dry-run leaves the rows" "$(grep -c 'trigger.share.screen.control' "$MENU")" "1"
-[[ -x $BIN/omarchy-screen ]]
-assert_equal "and the commands" "$?" "0"
+assert_equal "and the commands" "$(cd "$BIN" && ls | tr '\n' ' ')" "$installed"
 
 kit uninstall.sh >/dev/null
 assert_equal "uninstall removes the commands" "$(ls -A "$BIN")" ""

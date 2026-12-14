@@ -243,6 +243,7 @@ session() {
   coproc SERVER { exec "${server[@]}"; }
   # Bash forgets these once the coprocess ends, and closes them in subshells;
   # plain copies stay.
+  # shellcheck disable=SC2153 # SERVER_PID is set by coproc
   server_pid=$SERVER_PID server_out=${SERVER[0]} server_in=${SERVER[1]}
   exec 5<&"$server_out" 6>&"$server_in"
 

@@ -1,5 +1,7 @@
+# shellcheck shell=bash
 # Shared by the test files: a scratch directory, stub commands, and assertions.
 
+# shellcheck disable=SC2034 # used by the files that source this
 KIT_DIR=$(dirname -- "$(dirname -- "$(realpath -- "${BASH_SOURCE[0]}")")")
 WORK=$(mktemp -d)
 STUBS="$WORK/stubs"
