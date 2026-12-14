@@ -1,0 +1,171 @@
+#!/bin/bash
+
+# omarchy:summary=List the machines a screen can be shared with
+# omarchy:args=[--pick <prompt>]
+# omarchy:hidden=true
+
+# Prints one machine per line as "<name><TAB><source>": the Linux machines
+# online on the tailnet, then the other hosts named in ~/.ssh/config. <name> is
+# what ssh is given. A host in ssh config that is a tailnet machine goes by its
+# ssh name, and is left out while Tailscale says it is offline.
+#
+# --pick shows the list in the menu and prints the name chosen.
+
+set -uo pipefail
+
+GLYPH=$'\U000f0379'
+SSH_CONFIG="${OMARCHY_SCREEN_SSH_CONFIG:-$HOME/.ssh/config}"
+
+# Hosts that take ssh for git, never a desktop.
+FORGES=" github.com gitlab.com bitbucket.org codeberg.org git.sr.ht ssh.dev.azure.com "
+
+# A catalog string, or the English one on an Omarchy whose catalog does not have
+# the key yet (omarchy-i18n then prints the key itself).
+text() {
+  local key="$1" english="$2" out
+  out=$(omarchy-i18n "$key" 2>/dev/null) || out=""
+  if [[ -z $out || $out == "$key" ]]; then
+    out="$english"
+  fi
+  printf '%s' "$out"
+}
+
+declare -A peer_of=() peer_online=() peer_os=() peer_address=() covered=() seen_target=() is_self=()
+peers=()
+
+read_tailnet() {
+  local status kind name ips online os magic ip
+
+  omarchy-runs-tailscale 2>/dev/null || return 0
+  status=$(tailscale status --json 2>/dev/null) || return 0
+
+  while IFS=$'\t' read -r kind name ips online os magic; do
+    [[ -n $name ]] || continue
+    if [[ $kind == "self" ]]; then
+      is_self[$name]=1
+      for ip in ${ips//,/ }; do
+        is_self[$ip]=1
+      done
+    else
+      peers+=("$name")
+      peer_online[$name]="$online"
+      peer_os[$name]="$os"
+      peer_of[$name]="$name"
+      for ip in ${ips//,/ }; do
+        peer_of[$ip]="$name"
+      done
+      # Without MagicDNS only the address reaches the machine.
+      if [[ $magic == "true" ]]; then
+        peer_address[$name]="$name"
+      else
+        peer_address[$name]="${ips%%,*}"
+      fi
+    fi
+  done < <(jq -r '
+    def short: (.DNSName // "" | split(".")[0] | ascii_downcase) as $dns
+      | if $dns != "" then $dns else (.HostName // "" | ascii_downcase) end;
+    (.CurrentTailnet.MagicDNSEnabled // false) as $magic
+    | (.Self // {} | ["self", short, ((.TailscaleIPs // []) | join(",")), "", "", ""]),
+      (.Peer // {} | to_entries[] | .value
+        | ["peer", short, ((.TailscaleIPs // []) | join(",")), (.Online // false | tostring),
+           (.OS // "" | ascii_downcase), ($magic | tostring)])
+    | @tsv' <<<"$status" 2>/dev/null)
+}
+
+# The first plain name on each Host line: the rest are other names for it.
+ssh_aliases() {
+  [[ -r $SSH_CONFIG ]] || return 0
+  awk 'tolower($1) == "host" {
+    for (i = 2; i <= NF; i++) if ($i !~ /[*?!]/) { print $i; break }
+  }' "$SSH_CONFIG"
+}
+
+ssh_target() {
+  ssh -G -F "$SSH_CONFIG" -- "$1" 2>/dev/null | awk '$1 == "hostname" { print tolower($2); exit }'
+}
+
+list_machines() {
+  local alias target peer name ssh_rows=()
+
+  is_self[localhost]=1
+  is_self[127.0.0.1]=1
+  is_self[::1]=1
+  is_self[$(hostname | tr '[:upper:]' '[:lower:]')]=1
+
+  read_tailnet
+
+  while IFS= read -r alias; do
+    [[ -n $alias && $alias != -* ]] || continue
+    target=$(ssh_target "$alias")
+    [[ -n $target ]] || target="${alias,,}"
+
+    if [[ -n ${is_self[$target]:-} || -n ${is_self[${alias,,}]:-} || -n ${is_self[${target%%.*}]:-} ]]; then
+      continue
+    fi
+    if [[ $FORGES == *" $target "* || $FORGES == *" ${alias,,} "* ]]; then
+      continue
+    fi
+    if [[ -n ${seen_target[$target]:-} ]]; then
+      continue
+    fi
+    seen_target[$target]=1
+
+    # A tailnet machine by its address, its short name, or its full name.
+    peer="${peer_of[$target]:-${peer_of[${target%%.*}]:-}}"
+    if [[ -n $peer ]]; then
+      if [[ -n ${covered[$peer]:-} ]]; then
+        continue
+      fi
+      covered[$peer]=1
+      if [[ ${peer_online[$peer]} == "true" && ${peer_os[$peer]} == "linux" ]]; then
+        printf '%s\ttailnet\n' "$alias"
+      fi
+    else
+      ssh_rows+=("$alias")
+    fi
+  done < <(ssh_aliases)
+
+  for name in "${peers[@]}"; do
+    if [[ -z ${covered[$name]:-} && ${peer_online[$name]} == "true" && ${peer_os[$name]} == "linux" ]]; then
+      printf '%s\ttailnet\n' "${peer_address[$name]}"
+    fi
+  done
+
+  for name in "${ssh_rows[@]}"; do
+    printf '%s\tssh\n' "$name"
+  done
+}
+
+pick_machine() {
+  local prompt="$1" name source choice options=()
+
+  while IFS=$'\t' read -r name source; do
+    options+=("$GLYPH"$'\t'"$name"$'\t'"$source")
+  done < <(list_machines)
+
+  if (( ${#options[@]} == 0 )); then
+    omarchy-notification-send -g "$GLYPH" "$(text screen.noMachines "No machines to share a screen with")" \
+      "$(text screen.noMachinesHint "Add one to ~/.ssh/config or join it to your tailnet")"
+    exit 1
+  fi
+
+  choice=$(omarchy-menu-select "$prompt" "${options[@]}") || exit 1
+  [[ -n $choice ]] || exit 1
+  printf '%s\n' "${choice%%$'\t'*}"
+}
+
+case "${1:-}" in
+"")
+  list_machines
+  ;;
+--pick)
+  pick_machine "${2:-$(text screen.pickTitle "Machine")}"
+  ;;
+-h | --help)
+  echo "Usage: omarchy-screen-machines [--pick <prompt>]"
+  ;;
+*)
+  echo "omarchy-screen-machines: unknown option '$1'. Try --help." >&2
+  exit 2
+  ;;
+esac

@@ -1,0 +1,28 @@
+#!/bin/bash
+
+# Share screens between Omarchy machines: `omarchy-screen <control|extend|present> [machine]`.
+#
+# Stands in for `omarchy screen ...` until these commands ship with Omarchy,
+# whose own router only looks at the commands it was installed with.
+
+BIN_DIR=$(dirname -- "$(realpath -- "${BASH_SOURCE[0]}")")
+
+case "${1:-}" in
+control | extend | present | machines)
+  command="$1"
+  shift
+  exec "$BIN_DIR/omarchy-screen-$command" "$@"
+  ;;
+*)
+  cat <<USAGE
+Usage: omarchy-screen <command> [machine]
+
+  control [machine] [--private] [--fullscreen]   Use another machine's desktop from here
+  extend [machine] [--stop]                      Use its display as one more monitor of this one
+  present [machine] [--stop]                     Show this screen on its display
+  machines                                       List the machines that can be picked
+
+Without a machine, the menu asks for one. extend and present stop when run again.
+USAGE
+  ;;
+esac
