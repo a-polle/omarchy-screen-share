@@ -86,6 +86,11 @@ screen and unlock it there, as Gliff describes.
   that says which.
 - A machine cannot show a screen on one it is already controlling in a window:
   the two would end up inside each other.
+- **Very old Intel graphics can freeze the picture.** On a 2012 MacBook Air
+  (Ivy Bridge) Gliff's GPU encoder sometimes stalls when that machine is the
+  one being shown. Gliff's CPU encoder does not: put `export GLIFF_VIDEO=cpu`
+  in a file in `~/.config/uwsm/env.d/` on that machine and log in again. A
+  stop cleans up after a stalled server either way.
 - Each private or extended screen claims a block of ten workspaces on the
   machine it belongs to, and Omarchy keeps the claim
   ([omarchy#18274](https://github.com/omacom/omarchy/issues/18274)). Gliff

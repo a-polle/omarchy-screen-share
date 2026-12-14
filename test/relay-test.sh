@@ -23,6 +23,14 @@ case "\$1" in
 version) exit 0 ;;
 clients) for p in /proc/[0-9]*; do echo "	pid: \${p#/proc/}"; done ;;
 dispatch) printf '%s\n' "\$2" >>"$LOG/dispatch" ;;
+monitors)
+  if [[ -e "$WORK/screen-made" ]]; then
+    echo '[{"name":"eDP-1"},{"name":"gliff-1"},{"name":"gliff-2"}]'
+  else
+    echo '[{"name":"eDP-1"},{"name":"gliff-1"}]'
+  fi
+  ;;
+output) printf '%s\n' "\$*" >>"$LOG/output" ;;
 esac
 STUB
 stub omarchy-hyprland-session-locked <<STUB
@@ -288,5 +296,34 @@ kill -TERM "$relay_pid"
 wait "$relay_pid"
 assert_equal "a stop ends quietly" "$?/$(cat "$LOG/notifications" 2>/dev/null)" "0/"
 assert_equal "and lets ssh pass the end of the stream on" "$(cat "$LOG/ssh-ended" 2>/dev/null)" "stream ended"
+
+# A server stuck for good: killed, and the screen it made taken away.
+stub gliff-server <<STUB
+trap '' TERM
+touch "$WORK/screen-made"
+echo "server-hello"
+exec sleep 60 <&- >&-
+STUB
+stub ssh <<STUB
+for arg in "\$@"; do
+  [[ \$arg == -G ]] && exit 0
+done
+read -r line
+echo "\$line" >"$LOG/far-received"
+exec sleep 60
+STUB
+rm -f "$LOG"/*
+PATH="$STUBS:$PATH" XDG_RUNTIME_DIR="$WORK/run" "$RELAY" run extend hw 2>"$LOG/stderr" &
+relay_pid=$!
+for _ in {1..100}; do
+  [[ -s $LOG/far-received ]] && break
+  sleep 0.05
+done
+kill -TERM "$relay_pid"
+wait "$relay_pid"
+assert_equal "a stop with a stuck server still ends" "$?" "0"
+assert_contains "the stuck server is killed" "$(cat "$LOG/stderr")" "did not end by itself"
+assert_equal "its screen is removed, and only its own" "$(cat "$LOG/output" 2>/dev/null)" "output remove gliff-2"
+rm -f "$WORK/screen-made"
 
 finish

@@ -62,6 +62,17 @@ ended. Measured that way, the window is gone when the stop command returns,
 about half a second after it was given. The unit runs with `KillMode=mixed` so
 that systemd signals only the relay and leaves this order to it.
 
+**On Ivy Bridge graphics the server can stall.** With the 2012 MacBook Air
+serving (extend onto the other laptop, 2520x1680), `gliff-server` 0.5.1 stopped
+sending frames in three of five runs: its main thread sat in the kernel's
+`i915_request_wait_timeout` and stayed there, deaf to SIGTERM and to the end of
+its stream. The picture on the other machine freezes, and the server's
+`gliff-N` screen outlives it. In one run this followed the server scaling the
+stream down for a slow link. With `GLIFF_VIDEO=cpu` the same runs went through
+and stopped in under a second. `gliff-probe` passes on this machine, so the
+probe does not catch it. This is Gliff's to fix; here a stop waits three
+seconds for the server, then kills it and removes the screen it made.
+
 **Headless output names cost workspaces.** Each new output name gets a block of
 ten workspaces in `~/.local/state/omarchy/monitors/workspaces`, and the row
 stays (omarchy#18274). Gliff 0.5 names its outputs `gliff-N` and reuses them,
