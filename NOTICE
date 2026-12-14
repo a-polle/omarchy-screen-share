@@ -1,0 +1,11 @@
+omarchy-screen-share
+
+The way extend and present relay a gliff-server stream through an outbound ssh
+to a stock gliff (a temporary "ssh" on PATH that relays inherited descriptors,
+and a config directory of its own for that gliff) follows gliff pull request
+103, "Use another machine's screen as one more screen of this one", by
+Andrés Villagrán:
+https://github.com/omacom/gliff/pull/103
+
+Gliff is Copyright (c) its authors and distributed under the MIT License:
+https://github.com/omacom/gliff
