@@ -61,6 +61,7 @@ echo "\$line" >"$LOG/received"
 if [[ -e "$WORK/linger" ]]; then
   exec sleep 30
 fi
+cat <&"\${FAR[0]}" >/dev/null 2>&1
 STUB
 
 # remote <mode> [tmpdir] : run the script as sshd would, a gliff-server's first
