@@ -248,7 +248,7 @@ toggle() {
 
 run() {
   local mode="${1:-}" machine="${2:-}" name errors status stopped=0 server_pid server_out server_in ssh_pid key_args server reason
-  local screens_before
+  local screens_before stuck=0
 
   [[ $mode == "extend" || $mode == "present" ]] || usage
   valid_machine "$machine" || usage
@@ -283,23 +283,16 @@ run() {
   wait "$ssh_pid"
   status=$?
 
-  # Both ends stop by the stream ending, the server removing its output on the
-  # way. On a stop the server goes first: ssh passes the end of the stream on,
-  # the window there closes, and ssh returns by itself. An ssh that is cut
-  # instead can leave that window up for many seconds.
+  # Both ends stop by the stream ending. On a stop the server goes first: it
+  # removes its screen, ssh passes the end of the stream on, the window there
+  # closes, and ssh returns by itself. An ssh that is cut instead can leave
+  # that window up for many seconds.
   if (( stopped )); then
     kill "$server_pid" 2>/dev/null
   fi
   exec 5<&- 6>&-
   eval "exec $server_out<&- $server_in>&-" 2>/dev/null
-  if (( stopped )); then
-    for _ in {1..40}; do
-      kill -0 "$ssh_pid" 2>/dev/null || break
-      sleep 0.1
-    done
-    kill "$ssh_pid" 2>/dev/null
-    wait "$ssh_pid" 2>/dev/null
-  fi
+
   for _ in {1..30}; do
     kill -0 "$server_pid" 2>/dev/null || break
     sleep 0.1
@@ -309,10 +302,21 @@ run() {
     # the end of its stream and to signals.
     echo "omarchy-screen: gliff-server did not end by itself; killed it" >&2
     kill -KILL "$server_pid" 2>/dev/null
-    wait "$server_pid" 2>/dev/null
-    remove_left_screens "$screens_before"
+    stuck=1
   fi
   wait "$server_pid" 2>/dev/null
+
+  if (( stopped )); then
+    for _ in {1..40}; do
+      kill -0 "$ssh_pid" 2>/dev/null || break
+      sleep 0.1
+    done
+    kill "$ssh_pid" 2>/dev/null
+    wait "$ssh_pid" 2>/dev/null
+  fi
+  if (( stuck )); then
+    remove_left_screens "$screens_before"
+  fi
 
   cat "$errors" >&2
   reason=$(grep -v '^[[:space:]]*$' "$errors" | tail -n 1)

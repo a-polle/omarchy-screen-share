@@ -71,7 +71,9 @@ its stream. The picture on the other machine freezes, and the server's
 stream down for a slow link. With `GLIFF_VIDEO=cpu` the same runs went through
 and stopped in under a second. `gliff-probe` passes on this machine, so the
 probe does not catch it. This is Gliff's to fix; here a stop waits three
-seconds for the server, then kills it and removes the screen it made.
+seconds for the server, then kills it and removes the screen it made (tried
+for real by freezing the server with SIGSTOP: the stop took 3.5 s and left
+nothing).
 
 **Headless output names cost workspaces.** Each new output name gets a block of
 ten workspaces in `~/.local/state/omarchy/monitors/workspaces`, and the row
