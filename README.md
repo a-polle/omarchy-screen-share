@@ -32,7 +32,7 @@ cd omarchy-screen-share
 ./install.sh
 ```
 
-That copies six commands to `~/.local/bin` and adds the menu rows, between two
+That copies seven commands to `~/.local/bin` and adds the menu rows, between two
 marker lines, to `~/.config/omarchy/extensions/omarchy-menu.jsonc` (a backup is
 kept beside it). `./install.sh --check` shows what is missing, `--dry-run` what
 would change, and `./uninstall.sh` takes out exactly what was put in.

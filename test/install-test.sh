@@ -76,7 +76,9 @@ kit install.sh >/dev/null
 assert_equal "the file as it was is kept beside it" "$(cat "$MENU".bak.* | jq -r 'keys | join(" ")')" "personal.notes"
 action=$(sed -E '/^[[:space:]]*\/\//d' "$MENU" | sed -Ez 's/,([[:space:]]*[]}])/\1/g' | jq -r '."trigger.share.screen.control".action')
 assert_equal "a row runs the installed command by its full path" "$action" "$BIN/omarchy-screen-control"
-[[ -x $BIN/omarchy-screen && -x $BIN/omarchy-screen-relay && -x $BIN/omarchy-screen-machines ]]
+checked=$(sed -E '/^[[:space:]]*\/\//d' "$MENU" | sed -Ez 's/,([[:space:]]*[]}])/\1/g' | jq -r '."trigger.share.screen.extend".checked')
+assert_equal "a row that toggles is ticked while its mode runs" "$checked" "systemctl --user is-active --quiet 'omarchy-screen-extend-*.service'"
+[[ -x $BIN/omarchy-screen && -x $BIN/omarchy-screen-relay && -x $BIN/omarchy-screen-machines && -x $BIN/omarchy-screen-check ]]
 assert_equal "the commands are installed" "$?" "0"
 assert_equal "the installed command runs" "$("$BIN/omarchy-screen-extend" --help)" "Usage: omarchy-screen-extend [machine] [--stop]"
 

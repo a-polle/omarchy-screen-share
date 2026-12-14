@@ -7,7 +7,8 @@
 # Prints one machine per line as "<name><TAB><source>": the Linux machines
 # online on the tailnet, then the other hosts named in ~/.ssh/config. <name> is
 # what ssh is given. A host in ssh config that is a tailnet machine goes by its
-# ssh name, and is left out while Tailscale says it is offline.
+# ssh name, and is left out while Tailscale says it is offline. The machine
+# that was reached last comes first.
 #
 # --pick shows the list in the menu and prints the name chosen.
 
@@ -15,6 +16,7 @@ set -uo pipefail
 
 GLYPH=$'\U000f0379'
 SSH_CONFIG="${OMARCHY_SCREEN_SSH_CONFIG:-$HOME/.ssh/config}"
+STATE="${XDG_STATE_HOME:-$HOME/.local/state}/omarchy/screen"
 
 # Hosts that take ssh for git, never a desktop.
 FORGES=" github.com gitlab.com bitbucket.org codeberg.org git.sr.ht ssh.dev.azure.com "
@@ -84,7 +86,7 @@ ssh_target() {
   ssh -G -F "$SSH_CONFIG" -- "$1" 2>/dev/null | awk '$1 == "hostname" { print tolower($2); exit }'
 }
 
-list_machines() {
+all_machines() {
   local alias target peer name ssh_rows=()
 
   is_self[localhost]=1
@@ -134,6 +136,19 @@ list_machines() {
   for name in "${ssh_rows[@]}"; do
     printf '%s\tssh\n' "$name"
   done
+}
+
+# The machine reached last time comes first.
+list_machines() {
+  local last=""
+
+  if [[ -r $STATE/last ]]; then
+    read -r last <"$STATE/last" || true
+  fi
+  all_machines | awk -F '\t' -v last="$last" '
+    $1 == last { print; next }
+    { rest = rest $0 "\n" }
+    END { printf "%s", rest }'
 }
 
 pick_machine() {

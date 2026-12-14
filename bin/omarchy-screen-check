@@ -1,0 +1,103 @@
+#!/bin/bash
+
+# omarchy:summary=Check that a machine can be reached for screen sharing, and say why if not
+# omarchy:args=<machine>
+# omarchy:hidden=true
+
+# One ssh that asks the machine for gliff. It never waits long: an ordinary
+# answer gets 15 seconds. Tailscale SSH can ask for the login to be confirmed
+# in a browser and then waits for as long as it takes; that page is opened and
+# gets two minutes.
+
+set -uo pipefail
+
+GLYPH=$'\U000f0379'
+ANSWER_SECONDS="${OMARCHY_SCREEN_ANSWER_SECONDS:-15}"
+CONFIRM_SECONDS="${OMARCHY_SCREEN_CONFIRM_SECONDS:-120}"
+
+machine="${1:-}"
+
+if [[ -z $machine || $machine == -* || $machine == *[[:space:]\'\"\\]* ]]; then
+  echo "Usage: omarchy-screen-check <machine>" >&2
+  exit 2
+fi
+
+# A catalog string with %1-style holes filled, or the English one on an Omarchy
+# whose catalog does not have the key yet (omarchy-i18n then prints the key).
+text() {
+  local key="$1" english="$2" out arg index=1
+  shift 2
+
+  out=$(omarchy-i18n "$key" "$@" 2>/dev/null) || out=""
+  if [[ -z $out || $out == "$key" ]]; then
+    out="$english"
+    for arg in "$@"; do
+      out="${out//%$index/$arg}"
+      index=$((index + 1))
+    done
+  fi
+  printf '%s' "$out"
+}
+
+fail() {
+  omarchy-notification-send -g "$GLYPH" -u critical "$1" "${2:-}"
+  echo "omarchy-screen: $1${2:+ ($2)}" >&2
+  exit 1
+}
+
+# As gliff does: a host met for the first time is trusted, since there is no
+# terminal to answer the question in. Only when ssh config leaves the default.
+key_args=()
+if ssh -G -- "$machine" 2>/dev/null | grep -qx "stricthostkeychecking ask"; then
+  key_args=(-o StrictHostKeyChecking=accept-new)
+fi
+
+out=$(mktemp "${XDG_RUNTIME_DIR:-/tmp}/omarchy-screen.XXXXXX") || exit 1
+trap 'rm -f "$out"' EXIT
+
+ssh -T -o BatchMode=yes -o ConnectTimeout=8 "${key_args[@]}" -- "$machine" 'command -v gliff' >"$out" 2>&1 &
+pid=$!
+
+limit=$ANSWER_SECONDS url="" timed_out=0 started=$SECONDS
+while kill -0 "$pid" 2>/dev/null; do
+  if [[ -z $url ]]; then
+    url=$(sed -n 's/.*To authenticate, visit: *\(https:[^[:space:]]*\).*/\1/p' "$out" | head -n 1)
+    if [[ -n $url ]]; then
+      omarchy-notification-send -g "$GLYPH" \
+        "$(text screen.confirmLogin "Tailscale asks you to confirm the login to %1" "$machine")" \
+        "$(text screen.confirmLoginHint "Confirm it in the browser, and this continues")"
+      setsid -f xdg-open "$url" >/dev/null 2>&1
+      limit=$CONFIRM_SECONDS
+    fi
+  fi
+  if (( SECONDS - started >= limit )); then
+    kill "$pid" 2>/dev/null
+    timed_out=1
+    break
+  fi
+  sleep 0.2
+done
+wait "$pid" 2>/dev/null
+status=$?
+
+if (( timed_out )); then
+  if [[ -n $url ]]; then
+    fail "$(text screen.notConfirmed "The login to %1 was not confirmed" "$machine")"
+  else
+    fail "$(text screen.noAnswer "No answer from %1" "$machine")"
+  fi
+elif (( status == 255 )); then
+  if grep -qi "permission denied" "$out"; then
+    fail "$(text screen.keyRefused "%1 does not accept this machine's SSH key" "$machine")" \
+      "$(text screen.keyRefusedHint "Authorize it there under Setup > Security > SSH")"
+  else
+    fail "$(text screen.unreachable "Could not reach %1" "$machine")" "$(grep -v '^[[:space:]]*$' "$out" | tail -n 1)"
+  fi
+elif (( status != 0 )); then
+  fail "$(text screen.gliffMissing "Gliff is not installed on %1" "$machine")"
+fi
+
+# The machine that was reached last is offered first next time.
+state="${XDG_STATE_HOME:-$HOME/.local/state}/omarchy/screen"
+mkdir -p "$state" && printf '%s\n' "$machine" >"$state/last"
+exit 0

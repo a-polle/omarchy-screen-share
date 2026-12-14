@@ -179,7 +179,7 @@ STUB
 
 relay() {
   rm -f "$LOG"/*
-  PATH="$STUBS:$PATH" XDG_RUNTIME_DIR="$WORK/run" "$RELAY" "$@" 2>"$LOG/stderr"
+  PATH="$STUBS:$PATH" XDG_RUNTIME_DIR="$WORK/run" XDG_STATE_HOME="$WORK/state" "$RELAY" "$@" 2>"$LOG/stderr"
 }
 
 relay toggle extend hw
@@ -248,7 +248,7 @@ touch "$WORK/ssh-run"
 
 run_with_status() {
   echo "$1" >"$WORK/ssh-status"
-  relay run "${2:-extend}" hw
+  OMARCHY_SCREEN_RETRIES=0 relay run "${2:-extend}" hw
 }
 
 run_with_status 0
@@ -271,10 +271,38 @@ run_with_status 255
 assert_contains "a lost connection is reported, with ssh's reason" "$(cat "$LOG/notifications")" "Lost the connection to hw Connection to hw closed by remote host."
 assert_equal "no error file is left behind" "$(ls -A "$WORK/run")" ""
 
+# A link that drops is tried again, and said once.
+stub ssh <<STUB
+for arg in "\$@"; do
+  [[ \$arg == -G ]] && exit 0
+done
+printf '%s\n' "\$*" >>"$LOG/ssh"
+echo "far-hello"
+echo try >>"$LOG/tries"
+tries=\$(wc -l <"$LOG/tries")
+if (( tries < \$(cat "$WORK/good-try") )); then
+  echo "Connection to hw closed by remote host." >&2
+  exit 255
+fi
+exit 0
+STUB
+echo 3 >"$WORK/good-try"
+OMARCHY_SCREEN_RETRY_SECONDS=0 relay run extend hw
+assert_equal "a dropped link is tried again until it holds" "$?/$(wc -l <"$LOG/tries")" "0/3"
+assert_equal "and said once" "$(grep -c "Lost the connection to hw Trying again" "$LOG/notifications")" "1"
+assert_contains "the stream has a connection of its own" "$(head -n 1 "$LOG/ssh")" "-o ControlMaster=no -o ControlPath=none"
+
+echo 99 >"$WORK/good-try"
+OMARCHY_SCREEN_RETRY_SECONDS=0 OMARCHY_SCREEN_RETRIES=2 relay run extend hw
+assert_equal "after the last try it gives up" "$?/$(wc -l <"$LOG/tries")" "255/3"
+assert_contains "and says so" "$(tail -n 1 "$LOG/notifications")" "-u critical Lost the connection to hw Connection to hw closed by remote host."
+
 # A stop: the server is ended, and ssh is left to see the stream end.
 stub gliff-server <<STUB
 echo "server-hello"
-exec cat >"$LOG/server-heard"
+while read -r line; do
+  echo "\$line" >>"$LOG/server-heard"
+done
 STUB
 stub ssh <<STUB
 for arg in "\$@"; do
@@ -286,15 +314,18 @@ echo "stream ended" >"$LOG/ssh-ended"
 exit 143
 STUB
 rm -f "$LOG"/*
-PATH="$STUBS:$PATH" XDG_RUNTIME_DIR="$WORK/run" "$RELAY" run extend hw 2>/dev/null &
+PATH="$STUBS:$PATH" XDG_RUNTIME_DIR="$WORK/run" XDG_STATE_HOME="$WORK/state" "$RELAY" run extend hw 2>/dev/null &
 relay_pid=$!
 for _ in {1..100}; do
   [[ -s $LOG/server-heard ]] && break
   sleep 0.05
 done
+sleep 3.3
+started=$(cat "$LOG/notifications" 2>/dev/null)
 kill -TERM "$relay_pid"
 wait "$relay_pid"
-assert_equal "a stop ends quietly" "$?/$(cat "$LOG/notifications" 2>/dev/null)" "0/"
+assert_equal "a stop ends quietly" "$?/$(cat "$LOG/notifications" 2>/dev/null)" "0/$started"
+assert_contains "a session that holds is announced, with how to stop it" "$started" "Extending onto hw Run it again to stop"
 assert_equal "and lets ssh pass the end of the stream on" "$(cat "$LOG/ssh-ended" 2>/dev/null)" "stream ended"
 
 # A server stuck for good: killed, and the screen it made taken away.
@@ -313,7 +344,7 @@ echo "\$line" >"$LOG/far-received"
 exec sleep 60
 STUB
 rm -f "$LOG"/*
-PATH="$STUBS:$PATH" XDG_RUNTIME_DIR="$WORK/run" "$RELAY" run extend hw 2>"$LOG/stderr" &
+PATH="$STUBS:$PATH" XDG_RUNTIME_DIR="$WORK/run" XDG_STATE_HOME="$WORK/state" "$RELAY" run extend hw 2>"$LOG/stderr" &
 relay_pid=$!
 for _ in {1..100}; do
   [[ -s $LOG/far-received ]] && break

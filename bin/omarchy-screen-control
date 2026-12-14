@@ -79,6 +79,8 @@ address=$(window_showing "$machine")
 if [[ -n $address ]]; then
   hyprctl dispatch "hl.dsp.focus({ window = \"address:$address\" })" >/dev/null
 else
+  "$BIN_DIR/omarchy-screen-check" "$machine" || exit 1
+
   args=()
   if (( private )); then
     args+=(--headless)

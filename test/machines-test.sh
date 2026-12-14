@@ -76,7 +76,7 @@ printf 'desk\ttailnet\n'
 STUB
 
 list() {
-  PATH="$STUBS:$PATH" OMARCHY_SCREEN_SSH_CONFIG="${1:-$WORK/ssh_config}" "$MACHINES" "${@:2}"
+  PATH="$STUBS:$PATH" XDG_STATE_HOME="$WORK/state" OMARCHY_SCREEN_SSH_CONFIG="${1:-$WORK/ssh_config}" "$MACHINES" "${@:2}"
 }
 
 tailnet true
@@ -116,6 +116,16 @@ touch "$WORK/no-tailscale"
 list /dev/null --pick "Control" >/dev/null
 assert_equal "--pick with nothing to offer fails" "$?" "1"
 assert_contains "and says why" "$(cat "$LOG/notifications" 2>/dev/null)" "No machines"
+
+rm "$WORK/no-tailscale"
+mkdir -p "$WORK/state/omarchy/screen"
+echo "server" >"$WORK/state/omarchy/screen/last"
+assert_equal "the machine reached last time comes first" "$(list | head -n 2)" \
+  "server${TAB}ssh
+laptop${TAB}tailnet"
+echo "gone" >"$WORK/state/omarchy/screen/last"
+assert_equal "a last machine that is not offered changes nothing" "$(list | head -n 1)" "laptop${TAB}tailnet"
+rm "$WORK/state/omarchy/screen/last"
 
 list "" --bogus >/dev/null 2>&1
 assert_equal "an unknown option is refused" "$?" "2"

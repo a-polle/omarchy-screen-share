@@ -34,13 +34,31 @@ cp "$WORK/opens" "$WORK/windows" 2>/dev/null
 exit 0
 STUB
 
+stub ssh <<STUB
+for arg in "\$@"; do
+  [[ \$arg == -G ]] && exit 0
+done
+if [[ -e "$WORK/unreachable" ]]; then
+  echo "ssh: connect to host hw port 22: Connection timed out" >&2
+  exit 255
+fi
+echo /usr/bin/gliff
+STUB
+stub omarchy-notification-send <<STUB
+printf '%s\n' "\$*" >>"$LOG/notifications"
+STUB
+stub omarchy-i18n <<'STUB'
+echo "$1"
+STUB
+mkdir -p "$WORK/run"
+
 window() {
   printf '[{"class":"foot","title":"hw — Gliff","address":"0x111","pid":5},{"class":"gliff","title":"%s","address":"0xabc","pid":777}]\n' "$1"
 }
 
 control() {
   rm -f "$LOG"/*
-  PATH="$STUBS:$PATH" "$CONTROL" "$@" 2>"$LOG/stderr"
+  PATH="$STUBS:$PATH" XDG_RUNTIME_DIR="$WORK/run" XDG_STATE_HOME="$WORK/state" "$CONTROL" "$@" 2>"$LOG/stderr"
 }
 
 control hw
@@ -76,6 +94,12 @@ log=$(cat "$LOG/dispatch" 2>/dev/null)
 assert_contains "--fullscreen fills this display" "$log" 'hl.dsp.window.fullscreen({ mode = "fullscreen", action = "set", window = "address:0xabc" })'
 assert_contains "and keeps it awake" "$log" 'hl.dsp.window.tag({ tag = "+noidle", window = "address:0xabc" })'
 rm "$WORK/windows" "$WORK/opens"
+
+touch "$WORK/unreachable"
+control hw
+assert_equal "a machine that cannot be reached opens no window" "$?/$(cat "$LOG/launched" 2>/dev/null)" "1/"
+assert_contains "and the reason is given" "$(cat "$LOG/notifications")" "Could not reach hw"
+rm "$WORK/unreachable"
 
 for name in "-oProxyCommand=x" "a b" "a'b"; do
   control "$name"
