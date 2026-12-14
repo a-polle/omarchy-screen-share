@@ -16,7 +16,8 @@ direction Gliff cannot do by itself (sending a screen *to* another machine).
 | `omarchy-screen present [machine]` | This screen is shown, fullscreen, on that machine's display. Run it again to stop. |
 
 Leave the machine out and a menu asks which one. The same three are in the
-Omarchy menu under **Trigger > Share > Screen**.
+Omarchy menu under **Trigger > Share > Screen**. The rows hide once Omarchy
+ships its own `omarchy-screen-control`, and never replace Omarchy's rows.
 
 The rule for all three: you act from the machine you are at, and `machine` is
 the other one. Only this machine connects out, over SSH. The other one never

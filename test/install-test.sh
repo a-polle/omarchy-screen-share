@@ -22,7 +22,7 @@ rows() {
   sed -E '/^[[:space:]]*\/\//d' "$MENU" | sed -Ez 's/,([[:space:]]*[]}])/\1/g' | jq -r 'keys_unsorted | join(" ")' 2>&1
 }
 
-OURS="trigger.share.screen trigger.share.screen.control trigger.share.screen.extend trigger.share.screen.present"
+OURS="trigger.share.screen-share trigger.share.screen-share.control trigger.share.screen-share.extend trigger.share.screen-share.present"
 
 round_trip() {
   local name="$1" before="$2"
@@ -31,7 +31,7 @@ round_trip() {
   kit install.sh >/dev/null
   assert_equal "$name: the menu reads, with the rows added" "$(rows)" "${before:+$before }$OURS"
   kit install.sh >/dev/null
-  assert_equal "$name: installing twice adds them once" "$(grep -c 'trigger.share.screen.control' "$MENU")" "1"
+  assert_equal "$name: installing twice adds them once" "$(grep -c 'trigger.share.screen-share.control' "$MENU")" "1"
   kit uninstall.sh >/dev/null
   if cmp -s "$MENU" "$WORK/original"; then
     pass "$name: uninstall gives the file back byte for byte"
@@ -74,9 +74,9 @@ cat >"$MENU" <<'MENU'
 MENU
 kit install.sh >/dev/null
 assert_equal "the file as it was is kept beside it" "$(cat "$MENU".bak.* | jq -r 'keys | join(" ")')" "personal.notes"
-action=$(sed -E '/^[[:space:]]*\/\//d' "$MENU" | sed -Ez 's/,([[:space:]]*[]}])/\1/g' | jq -r '."trigger.share.screen.control".action')
+action=$(sed -E '/^[[:space:]]*\/\//d' "$MENU" | sed -Ez 's/,([[:space:]]*[]}])/\1/g' | jq -r '."trigger.share.screen-share.control".action')
 assert_equal "a row runs the installed command by its full path" "$action" "$BIN/omarchy-screen-control"
-checked=$(sed -E '/^[[:space:]]*\/\//d' "$MENU" | sed -Ez 's/,([[:space:]]*[]}])/\1/g' | jq -r '."trigger.share.screen.extend".checked')
+checked=$(sed -E '/^[[:space:]]*\/\//d' "$MENU" | sed -Ez 's/,([[:space:]]*[]}])/\1/g' | jq -r '."trigger.share.screen-share.extend".checked')
 assert_equal "a row that toggles is ticked while its mode runs" "$checked" "systemctl --user is-active --quiet 'omarchy-screen-extend-*.service'"
 installed=$(cd "$BIN" && printf '%s ' *)
 assert_equal "the commands are installed" "$installed" \
@@ -84,7 +84,7 @@ assert_equal "the commands are installed" "$installed" \
 assert_equal "the installed command runs" "$("$BIN/omarchy-screen-extend" --help)" "Usage: omarchy-screen-extend [machine] [--stop]"
 
 kit uninstall.sh --dry-run >/dev/null
-assert_equal "uninstall --dry-run leaves the rows" "$(grep -c 'trigger.share.screen.control' "$MENU")" "1"
+assert_equal "uninstall --dry-run leaves the rows" "$(grep -c 'trigger.share.screen-share.control' "$MENU")" "1"
 assert_equal "and the commands" "$(cd "$BIN" && printf '%s ' *)" "$installed"
 
 kit uninstall.sh >/dev/null
@@ -114,7 +114,7 @@ out=$(kit install.sh)
 assert_equal "a file it cannot place the rows in fails" "$?" "1"
 cmp -s "$MENU" "$WORK/original"
 assert_equal "and is left as it was" "$?" "0"
-assert_contains "with the rows to add by hand" "$out" "trigger.share.screen.control"
+assert_contains "with the rows to add by hand" "$out" "trigger.share.screen-share.control"
 kit uninstall.sh >/dev/null
 rm -f "$MENU"
 
@@ -149,7 +149,7 @@ rm -f "$MENU"
 SPACE_BIN="$WORK/bin with spaces"
 PATH="$STUBS:$PATH" HOME="$WORK/home" OMARCHY_PATH="$WORK/omarchy" \
   OMARCHY_SCREEN_BIN_DIR="$SPACE_BIN" OMARCHY_SCREEN_MENU_FILE="$MENU" "$KIT_DIR/install.sh" >/dev/null
-action=$(sed -E '/^[[:space:]]*\/\//d' "$MENU" | sed -Ez 's/,([[:space:]]*[]}])/\1/g' | jq -r '."trigger.share.screen.control".action')
+action=$(sed -E '/^[[:space:]]*\/\//d' "$MENU" | sed -Ez 's/,([[:space:]]*[]}])/\1/g' | jq -r '."trigger.share.screen-share.control".action')
 assert_contains "a bin dir with spaces is shell-quoted in action" "$action" 'bin\ with\ spaces/omarchy-screen-control'
 PATH="$STUBS:$PATH" HOME="$WORK/home" OMARCHY_PATH="$WORK/omarchy" \
   OMARCHY_SCREEN_BIN_DIR="$SPACE_BIN" OMARCHY_SCREEN_MENU_FILE="$MENU" "$KIT_DIR/uninstall.sh" >/dev/null
@@ -161,6 +161,28 @@ assert_equal "uninstall --help exits 0" "$?" "0"
 assert_contains "uninstall --help names uninstall.sh" "$out" "Usage: uninstall.sh"
 kit uninstall.sh --check >/dev/null
 assert_equal "uninstall --check is refused" "$?" "2"
+
+# Omarchy ships its own Trigger > Share > Screen rows. The menu merges a user
+# row into a shipped one with the same id, so the kit's rows have ids of their
+# own, and their guard hides only them once Omarchy has the commands.
+UPSTREAM="trigger.share.screen trigger.share.screen.control trigger.share.screen.extend trigger.share.screen.present"
+kit install.sh >/dev/null
+shared=""
+for id in $(rows); do
+  [[ " $UPSTREAM " == *" $id "* ]] && shared+="$id "
+done
+assert_equal "no row shares an id with Omarchy's own" "$shared" ""
+guards=$(sed -E '/^[[:space:]]*\/\//d' "$MENU" | sed -Ez 's/,([[:space:]]*[]}])/\1/g' | jq -r '.[].when' | sort -u)
+assert_equal "every row carries the same guard" "$(wc -l <<<"$guards")" "1"
+OMARCHY_PATH="$WORK/omarchy" bash -c "$guards"
+assert_equal "the rows show while Omarchy lacks the commands" "$?" "0"
+mkdir -p "$WORK/shipped/bin"
+touch "$WORK/shipped/bin/omarchy-screen-control"
+chmod +x "$WORK/shipped/bin/omarchy-screen-control"
+OMARCHY_PATH="$WORK/shipped" bash -c "$guards"
+assert_equal "and step aside once it ships them" "$?" "1"
+kit uninstall.sh >/dev/null
+rm -f "$MENU" "$MENU".bak.*
 
 touch "$WORK/omarchy/bin/omarchy-screen-control"
 chmod +x "$WORK/omarchy/bin/omarchy-screen-control"

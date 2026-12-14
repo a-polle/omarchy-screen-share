@@ -198,12 +198,12 @@ block() {
   if [[ ${1:-} == "comma" ]]; then
     printf '  ,\n'
   fi
-  row trigger.share.screen $'\U000f0379' "Screen" ""
-  row trigger.share.screen.control $'\U000f08b9' "Control" \
+  row trigger.share.screen-share $'\U000f0379' "Screen" ""
+  row trigger.share.screen-share.control $'\U000f08b9' "Control" \
     "Use another machine's desktop from here" "$BIN_DIR/omarchy-screen-control"
-  row trigger.share.screen.extend $'\U000f037a' "Extend" \
+  row trigger.share.screen-share.extend $'\U000f037a' "Extend" \
     "Use another machine's display as one more monitor" "$BIN_DIR/omarchy-screen-extend" extend
-  row trigger.share.screen.present $'\U000f0428' "Present" \
+  row trigger.share.screen-share.present $'\U000f0428' "Present" \
     "Show this screen on another machine's display" "$BIN_DIR/omarchy-screen-present" present
   printf '  %s\n' "$BLOCK_END"
 }
