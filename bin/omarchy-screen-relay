@@ -150,7 +150,7 @@ screens() {
   hyprctl monitors all -j 2>/dev/null | jq -r '.[].name' 2>/dev/null
 }
 
-# A gliff-server that had to be killed leaves its screen behind. Any gliff-N
+# A gliff-server that was killed or crashed leaves its screen behind. Any gliff-N
 # that was not there before ($1) is taken away, unless another gliff-server
 # is running and may be the one it belongs to.
 remove_left_screens() {
@@ -233,7 +233,7 @@ toggle() {
 # there. Leaves how ssh ended in status and its last words in reason. Works on
 # run's mode, machine, name, server, announce and stopped.
 session() {
-  local errors server_pid server_out server_in ssh_pid key_args screens_before stuck=0 announce_pid=""
+  local errors server_pid server_out server_in ssh_pid key_args screens_before crashed=0 announce_pid=""
 
   errors=$(mktemp "${XDG_RUNTIME_DIR:-/tmp}/omarchy-screen.XXXXXX") || exit 1
   mapfile -t key_args < <(host_key_args "$machine")
@@ -293,9 +293,9 @@ session() {
     # the end of its stream and to signals.
     echo "omarchy-screen: gliff-server did not end by itself; killed it" >&2
     kill -KILL "$server_pid" 2>/dev/null
-    stuck=1
   fi
-  wait "$server_pid" 2>/dev/null
+  # A server that was killed or crashed did not remove its screen.
+  wait "$server_pid" 2>/dev/null || crashed=1
 
   if (( stopped )); then
     for _ in {1..40}; do
@@ -305,7 +305,7 @@ session() {
     kill "$ssh_pid" 2>/dev/null
     wait "$ssh_pid" 2>/dev/null
   fi
-  if (( stuck )); then
+  if (( crashed )); then
     remove_left_screens "$screens_before"
   fi
 
@@ -324,6 +324,11 @@ run() {
     server=(gliff-server --stdio --headless)
   else
     server=(gliff-server --stdio --output auto)
+  fi
+
+  # Graphics too old for Gliff's GPU encoder can be told to use the CPU one.
+  if [[ ${OMARCHY_SCREEN_VIDEO:-} == "cpu" || ${OMARCHY_SCREEN_VIDEO:-} == "gpu" ]]; then
+    server+=(--video "$OMARCHY_SCREEN_VIDEO")
   fi
 
   # The name the window there is titled with: one plain word.

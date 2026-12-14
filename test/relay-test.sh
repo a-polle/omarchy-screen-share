@@ -262,6 +262,11 @@ assert_contains "a window closed there is reported" "$(cat "$LOG/notifications")
 run_with_status 0 present
 assert_equal "present serves the screen in use" "$(cat "$LOG/server-args")" "--stdio --output auto"
 
+OMARCHY_SCREEN_VIDEO=cpu run_with_status 0
+assert_equal "OMARCHY_SCREEN_VIDEO picks the server's encoder" "$(cat "$LOG/server-args")" "--stdio --headless --video cpu"
+OMARCHY_SCREEN_VIDEO="cpu --listen 0.0.0.0:1" run_with_status 0
+assert_equal "and nothing else gets through it" "$(cat "$LOG/server-args")" "--stdio --headless"
+
 run_with_status 3
 assert_contains "a locked machine is reported" "$(cat "$LOG/notifications")" "hw is locked"
 run_with_status 4
