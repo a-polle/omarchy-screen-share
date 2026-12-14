@@ -64,7 +64,7 @@ that systemd signals only the relay and leaves this order to it.
 
 **On Ivy Bridge graphics the server can stall.** With the 2012 MacBook Air
 serving (extend onto the other laptop, 2520x1680), `gliff-server` 0.5.1 stopped
-sending frames in three of five runs: its main thread sat in the kernel's
+sending frames in three of four runs: its main thread sat in the kernel's
 `i915_request_wait_timeout` and stayed there, deaf to SIGTERM and to the end of
 its stream. The picture on the other machine freezes, and the server's
 `gliff-N` screen outlives it. In one run this followed the server scaling the
