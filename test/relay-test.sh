@@ -54,7 +54,11 @@ printf '%s\n' "\$\$" >"$LOG/gliff-pid"
 host="\${!#}"
 ssh -G -- "\$host" >"$LOG/probe-out" 2>&1 </dev/null
 echo "\$?" >"$LOG/probe-status"
-coproc FAR { exec ssh -T -o Compression=no -- "\$host" gliff-server --stdio; }
+if [[ -e "$WORK/remote-dash-g" ]]; then
+  coproc FAR { exec ssh -T -o Compression=no -- "\$host" gliff-server -G --stdio; }
+else
+  coproc FAR { exec ssh -T -o Compression=no -- "\$host" gliff-server --stdio; }
+fi
 echo "from-gliff" >&"\${FAR[1]}"
 read -r line <&"\${FAR[0]}"
 echo "\$line" >"$LOG/received"
@@ -112,6 +116,14 @@ assert_equal "the real gliff config is untouched" "$(ls -A "$WORK/home/.config/g
 
 out=$(remote present)
 assert_equal "present mirrors without clipboard" "$(cat "$LOG/gliff-args")" "--no-clipboard -- here"
+
+# -G appearing after -- belongs to the remote command and must be relayed, not treated as a probe.
+touch "$WORK/remote-dash-g"
+out=$(remote extend)
+assert_equal "-G after --: the script ends as the gliff does" "$?" "0"
+assert_equal "-G after --: the gliff hears the gliff-server" "$(cat "$LOG/received")" "from-server"
+assert_equal "-G after --: the gliff-server hears the gliff" "$out" "from-gliff"
+rm -f "$WORK/remote-dash-g"
 
 # TMPDIR with spaces is cleaned up safely (no word-splitting in EXIT trap).
 mkdir -p "$WORK/dir with space" "$WORK/dir"

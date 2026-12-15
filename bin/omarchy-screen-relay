@@ -69,7 +69,7 @@ trap cleanup EXIT
 trap "exit 1" HUP INT TERM
 cat >"$d/ssh" <<"END" || exit 1
 #!/bin/sh
-for a in "$@"; do [ "$a" = -G ] && exit 0; done
+for a in "$@"; do case "$a" in --) break;; -G) exit 0;; esac; done
 st() { read -r s </proc/$PPID/stat && set -- ${s##*) } && shift 19 && echo "$1"; } 2>/dev/null
 t=$(st)
 { cat <&3; [ -n "$t" ] && [ "$(st)" = "$t" ] && kill "$PPID"; } 4>&- 2>/dev/null &
