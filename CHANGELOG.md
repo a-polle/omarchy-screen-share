@@ -1,7 +1,13 @@
 # Changelog
 
-## Unreleased
+## 0.1.1 (unreleased)
 
+- A new host key is trusted without asking only for a peer of the tailnet
+  Tailscale is connected to, not for any address in Tailscale's range.
+- `control --private` no longer reuses a mirrored window of the same machine,
+  and a plain `control` no longer reuses a private one.
+- Quoted `Include` paths and `Host` aliases in `~/.ssh/config` are read, and
+  machines behind one gateway on different ports each get a row.
 - The menu rows have ids of their own (`trigger.share.screen-share.*`), so they
   no longer hide Omarchy's own Screen rows once it ships them. Run `./install.sh`
   again to update the rows.

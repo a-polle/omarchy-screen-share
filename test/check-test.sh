@@ -15,6 +15,8 @@ for arg in "\$@"; do
     host="\${!#}"
     if [[ \$host == "lanbox" ]]; then
       echo "hostname 192.168.1.50"
+    elif [[ \$host == "cgnat" ]]; then
+      echo "hostname 100.64.0.9"
     elif [[ \$host == "jumpbox" ]]; then
       echo "hostname 100.64.0.2"
       echo "proxyjump bastion.example.org"
@@ -44,11 +46,14 @@ STUB
 stub omarchy-runs-tailscale <<STUB
 [[ ! -e "$WORK/no-tailscale" ]]
 STUB
-stub tailscale <<'STUB'
-if [[ $1 == "debug" && $2 == "prefs" ]]; then
+# Connected to a tailnet whose one peer is 100.64.0.2, unless stopped.
+stub tailscale <<STUB
+if [[ \$1 == "debug" && \$2 == "prefs" ]]; then
   echo '{"ControlURL":"https://controlplane.tailscale.com"}'
 else
-  echo '{}'
+  state=Running
+  [[ -e "$WORK/tailscale-stopped" ]] && state=Stopped
+  printf '{"BackendState":"%s","Peer":{"k":{"DNSName":"desk.tail1234.ts.net.","TailscaleIPs":["100.64.0.2"]}}}\\n' "\$state"
 fi
 STUB
 stub omarchy-notification-send <<STUB
@@ -84,6 +89,21 @@ scenario "" 0 0
 check lanbox
 assert_equal "a non-tailnet host passes when trusted" "$?" "0"
 assert_lacks "a non-tailnet host does not auto-accept unknown host keys" "$(cat "$LOG/ssh")" "StrictHostKeyChecking=accept-new"
+
+scenario "" 0 0
+check cgnat
+assert_lacks "an address in Tailscale's range that is no peer keeps ssh's policy" "$(cat "$LOG/ssh")" "StrictHostKeyChecking=accept-new"
+
+touch "$WORK/tailscale-stopped"
+check hw
+assert_lacks "with Tailscale stopped a peer's address keeps ssh's policy" "$(cat "$LOG/ssh")" "StrictHostKeyChecking=accept-new"
+rm "$WORK/tailscale-stopped"
+
+rm -f "$LOG"/*
+out=$(PATH="$STUBS:$PATH" "$CHECK" --ssh-options hw)
+assert_equal "--ssh-options prints the host key option for a tailnet peer" "$out/$(cat "$LOG/ssh" 2>/dev/null)" "-o
+StrictHostKeyChecking=accept-new/"
+assert_equal "and nothing for another host" "$(PATH="$STUBS:$PATH" "$CHECK" --ssh-options lanbox)" ""
 
 scenario "" 0 0
 check jumpbox

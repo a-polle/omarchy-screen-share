@@ -47,8 +47,15 @@ Host=incbox
   HostName incbox.example.net
 CONFIG
 
+mkdir -p "$WORK/quoted dir"
+cat >"$WORK/quoted dir/more.conf" <<'CONFIG'
+Host quotedinc
+  HostName quotedinc.example.net
+CONFIG
+
 cat >"$WORK/ssh_config" <<'CONFIG'
 Include conf.d/*.conf
+Include "quoted dir/*.conf"
 
 Host *
   ServerAliveInterval 30
@@ -91,6 +98,21 @@ Host "quoted bad"
 
 Host nas
   HostName 192.168.1.9
+
+Host "quotedhost"
+  HostName quotedhost.example.org
+
+Host gw-a
+  HostName gateway.example.org
+  Port 2222
+
+Host gw-b
+  HostName gateway.example.org
+  Port 2223
+
+Host gw-a-again
+  HostName gateway.example.org
+  Port 2222
 CONFIG
 
 stub hostname <<'STUB'
@@ -125,12 +147,16 @@ desk${TAB}tailnet
 desk.other9999.ts.net${TAB}tailnet
 noip${TAB}tailnet
 incbox${TAB}ssh
+quotedinc${TAB}ssh
 work-desk${TAB}ssh
 external-here${TAB}ssh
 server${TAB}ssh
 alpha${TAB}ssh
 beta${TAB}ssh
-nas${TAB}ssh"
+nas${TAB}ssh
+quotedhost${TAB}ssh
+gw-a${TAB}ssh
+gw-b${TAB}ssh"
 
 assert_lacks "a phone is not offered" "$out" "phone"
 assert_lacks "a Mac is not offered" "$out" "mac"
@@ -140,12 +166,16 @@ assert_lacks "loopback is not offered" "$out" "loop"
 assert_lacks "a git forge is not offered" "$out" "github"
 assert_lacks "a second name for the same host is not offered" "$out" "server-again"
 assert_lacks "a pattern is not a machine" "$out" "lab"
-assert_lacks "quoted/invalid ssh aliases are skipped" "$out" "quoted"
+assert_lacks "an alias with a space is skipped" "$out" "quoted bad"
 assert_contains "unrelated host sharing a peer first label stays ssh" "$out" "work-desk${TAB}ssh"
 assert_contains "unrelated host sharing local hostname stays ssh" "$out" "external-here${TAB}ssh"
 assert_contains "external tailnet peer uses full DNSName instead of colliding" "$out" "desk.other9999.ts.net${TAB}tailnet"
 assert_contains "Include and Host= syntax are read" "$out" "incbox${TAB}ssh"
 assert_contains "multi-host lines with distinct targets keep both" "$out" "beta${TAB}ssh"
+assert_contains "a quoted Include path is read" "$out" "quotedinc${TAB}ssh"
+assert_contains "a quoted Host alias is offered" "$out" "quotedhost${TAB}ssh"
+assert_contains "machines behind one gateway on different ports stay apart" "$out" "gw-b${TAB}ssh"
+assert_lacks "and one reached the same way twice is offered once" "$out" "gw-a-again"
 
 tailnet false
 out=$(list)
@@ -160,6 +190,7 @@ assert_equal "empty DNSName does not crash jq and drops empty-IP peers" "$out" "
 touch "$WORK/no-tailscale"
 assert_equal "without Tailscale, the ssh hosts alone" "$(list)" \
   "incbox${TAB}ssh
+quotedinc${TAB}ssh
 laptop${TAB}ssh
 attic-box${TAB}ssh
 work-desk${TAB}ssh
@@ -167,7 +198,10 @@ external-here${TAB}ssh
 server${TAB}ssh
 alpha${TAB}ssh
 beta${TAB}ssh
-nas${TAB}ssh"
+nas${TAB}ssh
+quotedhost${TAB}ssh
+gw-a${TAB}ssh
+gw-b${TAB}ssh"
 rm "$WORK/no-tailscale"
 
 tailnet true

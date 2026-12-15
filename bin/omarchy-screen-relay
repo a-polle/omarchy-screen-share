@@ -164,45 +164,6 @@ running_units() {
     awk '{ print $1 }'
 }
 
-# True when this ssh reaches a direct Tailscale peer (WireGuard-authenticated).
-is_tailnet_host() {
-  local ssh_cfg="$1" machine="$2" target proxy_jump proxy_cmd status
-
-  proxy_jump=$(awk '$1 == "proxyjump" { print tolower($2); exit }' <<<"$ssh_cfg")
-  proxy_cmd=$(awk '$1 == "proxycommand" { print tolower($2); exit }' <<<"$ssh_cfg")
-  [[ ( -z $proxy_jump || $proxy_jump == "none" ) && ( -z $proxy_cmd || $proxy_cmd == "none" ) ]] || return 1
-  omarchy-runs-tailscale 2>/dev/null || return 1
-
-  target=$(awk '$1 == "hostname" { print tolower($2); exit }' <<<"$ssh_cfg")
-  [[ -n $target ]] || target="${machine,,}"
-  target="${target%.}"
-
-  if [[ $target =~ ^100\.(6[4-9]|[7-9][0-9]|1[0-1][0-9]|12[0-7])\.[0-9]{1,3}\.[0-9]{1,3}$ || $target == fd7a:115c:a1e0:* ]]; then
-    return 0
-  fi
-
-  status=$(tailscale status --json 2>/dev/null) || return 1
-  jq -e --arg t "$target" '
-    (.CurrentTailnet.MagicDNSEnabled // false) as $magic
-    | (.MagicDNSSuffix // .CurrentTailnet.MagicDNSSuffix // "" | ascii_downcase | sub("\\.$"; "")) as $suffix
-    | any((.Peer // {} | to_entries[] | .value);
-        ((.DNSName // "" | ascii_downcase | sub("\\.$"; "")) as $d
-        | ($d != "" and $d == $t)
-        or ($magic and $d != "" and ($suffix == "" or ($d | endswith("." + $suffix))) and (($d | split(".")[0] // "") == $t))
-        or ((.TailscaleIPs // []) | map(ascii_downcase) | index($t) != null)))
-  ' <<<"$status" >/dev/null 2>&1
-}
-
-# Trust a first-time host key automatically only on the tailnet (where
-# WireGuard already authenticates the peer). Other SSH hosts keep ssh's policy.
-host_key_args() {
-  local ssh_cfg
-  ssh_cfg=$(ssh -G -- "$1" 2>/dev/null || true)
-  if is_tailnet_host "$ssh_cfg" "$1" && grep -qx "stricthostkeychecking ask" <<<"$ssh_cfg"; then
-    printf '%s\n' -o StrictHostKeyChecking=accept-new
-  fi
-}
-
 # Showing a screen here on a machine whose screen is shown here would put each
 # inside the other, and the pointer never gets out.
 viewing() {
@@ -345,7 +306,7 @@ session() {
   local server_pid server_out server_in ssh_pid key_args screens_before crashed=0 announce_pid="" raw_reason
 
   errors_file=$(mktemp "${XDG_RUNTIME_DIR:-/tmp}/omarchy-screen.XXXXXX") || exit 1
-  mapfile -t key_args < <(host_key_args "$machine")
+  mapfile -t key_args < <("$BIN_DIR/omarchy-screen-check" --ssh-options "$machine")
 
   if (( stopped )); then
     rm -f "$errors_file"

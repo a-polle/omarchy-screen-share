@@ -197,6 +197,10 @@ STUB
 stub omarchy-runs-tailscale <<'STUB'
 exit 0
 STUB
+# Connected to a tailnet whose peer at 100.64.0.2 is hw.
+stub tailscale <<'STUB'
+echo '{"BackendState":"Running","Peer":{"k":{"DNSName":"hw.tail1234.ts.net.","TailscaleIPs":["100.64.0.2"]}}}'
+STUB
 stub ssh <<STUB
 for arg in "\$@"; do
   if [[ \$arg == -G ]]; then
@@ -390,6 +394,7 @@ OMARCHY_SCREEN_RETRY_SECONDS=0 relay run extend hw
 assert_equal "a dropped link is tried again until it holds" "$?/$(wc -l <"$LOG/tries")" "0/3"
 assert_equal "and said once" "$(grep -c "Lost the connection to hw Trying again" "$LOG/notifications")" "1"
 assert_contains "the stream has a connection of its own" "$(head -n 1 "$LOG/ssh")" "-o ControlMaster=no -o ControlPath=none"
+assert_contains "and trusts a new host key of a tailnet peer" "$(head -n 1 "$LOG/ssh")" "-o StrictHostKeyChecking=accept-new --"
 
 echo 99 >"$WORK/good-try"
 OMARCHY_SCREEN_RETRY_SECONDS=0 OMARCHY_SCREEN_RETRIES=2 relay run extend hw

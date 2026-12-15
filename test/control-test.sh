@@ -13,12 +13,22 @@ clients) cat "$WORK/windows" 2>/dev/null || echo "[]" ;;
 dispatch) printf '%s\n' "\$2" >>"$LOG/dispatch" ;;
 esac
 STUB
+# A process table: "<pid> <ppid> <command line>" per line.
 stub pgrep <<STUB
 printf '%s\n' "\$*" >"$LOG/pgrep"
-[[ -e "$WORK/session" ]] && echo 4242
+while read -r pid ppid args; do
+  [[ \$args =~ \${!#} ]] && echo "\$pid"
+done <"$WORK/procs" 2>/dev/null
+exit 0
 STUB
-stub ps <<'STUB'
-echo "  777"
+stub ps <<STUB
+while read -r pid ppid args; do
+  [[ \$pid == "\$4" ]] || continue
+  [[ \$2 == "ppid=" ]] && echo "  \$ppid" || echo "\$args"
+done <"$WORK/procs" 2>/dev/null
+STUB
+stub tailscale <<'STUB'
+echo '{"BackendState":"Running","Peer":{"k":{"TailscaleIPs":["100.64.0.2"]}}}'
 STUB
 stub systemctl <<STUB
 case "\$*" in
@@ -36,11 +46,13 @@ STUB
 stub setsid <<STUB
 printf '%s\n' "\$*" >"$LOG/launched"
 cp "$WORK/opens" "$WORK/windows" 2>/dev/null
+cp "$WORK/opens-procs" "$WORK/procs" 2>/dev/null
 exit 0
 STUB
 stub omarchy-launch-app <<STUB
 printf 'launch-app %s\n' "\$*" >"$LOG/launched"
 cp "$WORK/opens" "$WORK/windows" 2>/dev/null
+cp "$WORK/opens-procs" "$WORK/procs" 2>/dev/null
 exit 0
 STUB
 
@@ -91,7 +103,14 @@ control hw
 assert_equal "omarchy-launch-app is used where Omarchy has it" "$(cat "$LOG/launched")" "launch-app -- gliff -- hw"
 rm "$WORK/has-launch-app"
 
-window "hw — Gliff" >"$WORK/windows"
+# A Gliff window, pid 777, holding a session with hw. $1 is "--headless " for
+# a private screen.
+session() {
+  window "hw — Gliff" >"$WORK/windows"
+  printf '777 1 /usr/bin/gliff %s-- hw\n4242 777 ssh -T -o Compression=no -- hw gliff-server --stdio --output auto\n' "$1" >"$WORK/procs"
+}
+
+session ""
 control hw
 assert_equal "a machine already shown is focused" "$(cat "$LOG/dispatch")" 'hl.dsp.focus({ window = "address:0xabc" })'
 assert_equal "and no second Gliff starts" "$(cat "$LOG/launched" 2>/dev/null)" ""
@@ -102,22 +121,32 @@ assert_contains "--fullscreen on an existing window focuses it" "$log" 'hl.dsp.f
 assert_contains "and makes it fullscreen" "$log" 'hl.dsp.window.fullscreen({ mode = "fullscreen", action = "set", window = "address:0xabc" })'
 assert_contains "and keeps it awake" "$log" 'hl.dsp.window.tag({ tag = "+noidle", window = "address:0xabc" })'
 
+control hw --private
+assert_equal "--private does not reuse a mirrored session" "$(cat "$LOG/dispatch" 2>/dev/null)/$(cat "$LOG/launched")" "/-f uwsm-app -- gliff --headless -- hw"
+
+session "--headless "
+control hw --private
+assert_equal "--private reuses a private session" "$(cat "$LOG/dispatch")/$(cat "$LOG/launched" 2>/dev/null)" 'hl.dsp.focus({ window = "address:0xabc" })/'
+control hw
+assert_equal "and a mirrored request does not" "$(cat "$LOG/dispatch" 2>/dev/null)/$(cat "$LOG/launched")" "/-f uwsm-app -- gliff -- hw"
+
+session ""
 window "mbp15 — Gliff" >"$WORK/windows"
-touch "$WORK/session"
 control hw
 assert_equal "a machine on a background tab is found by its session" "$(cat "$LOG/dispatch")" 'hl.dsp.focus({ window = "address:0xabc" })'
-rm "$WORK/session"
 
+sed -i 's/-- hw gliff-server/-- lap gliff-server/' "$WORK/procs"
 control hw
-assert_equal "another machine's window does not count" "$(cat "$LOG/launched")" "-f uwsm-app -- gliff -- hw"
+assert_equal "another machine's session does not count" "$(cat "$LOG/launched")" "-f uwsm-app -- gliff -- hw"
+rm -f "$WORK/windows" "$WORK/procs"
 
-rm "$WORK/windows"
 window "hw — Gliff" >"$WORK/opens"
+printf '777 1 /usr/bin/gliff --headless -- hw\n4242 777 ssh -T -- hw gliff-server --stdio\n' >"$WORK/opens-procs"
 control hw --private --fullscreen
 log=$(cat "$LOG/dispatch" 2>/dev/null)
 assert_contains "--fullscreen fills this display" "$log" 'hl.dsp.window.fullscreen({ mode = "fullscreen", action = "set", window = "address:0xabc" })'
 assert_contains "and keeps it awake" "$log" 'hl.dsp.window.tag({ tag = "+noidle", window = "address:0xabc" })'
-rm "$WORK/windows" "$WORK/opens"
+rm -f "$WORK/windows" "$WORK/opens" "$WORK/procs" "$WORK/opens-procs"
 
 touch "$WORK/sharing"
 control hw
