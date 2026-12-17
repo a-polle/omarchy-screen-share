@@ -227,4 +227,27 @@ rm "$WORK/state/omarchy/screen/last"
 list "" --bogus >/dev/null 2>&1
 assert_equal "an unknown option is refused" "$?" "2"
 
+# Use the normal config path in a scratch home to exercise caching.
+export HOME="$WORK/home" XDG_RUNTIME_DIR="$WORK/run" PATH="$STUBS:$PATH"
+unset OMARCHY_SCREEN_SSH_CONFIG XDG_STATE_HOME
+mkdir -p "$HOME/.ssh" "$XDG_RUNTIME_DIR"
+stub ssh <<'SH'
+echo lookup >>"$XDG_RUNTIME_DIR/lookups"
+exec /usr/bin/ssh "$@"
+SH
+printf 'Host laptop\n  HostName 100.64.0.3\n' >"$HOME/.ssh/config"
+touch "$WORK/no-tailscale"
+assert_equal "cold route" "$("$MACHINES")" "laptop${TAB}ssh"
+rm "$WORK/no-tailscale"
+: >"$XDG_RUNTIME_DIR/lookups"
+assert_contains "refresh live peers" "$("$MACHINES")" "laptop${TAB}tailnet"
+assert_equal "reuse static route" "$(cat "$XDG_RUNTIME_DIR/lookups")" ""
+touch "$WORK/no-tailscale"
+sed -i 's/laptop/server/' "$HOME/.ssh/config"
+assert_equal "same-size edit replaces cache" "$("$MACHINES")" "server${TAB}ssh"
+printf 'Match all\n  Port 2222\n' >>"$HOME/.ssh/config"
+"$MACHINES" >/dev/null
+: >"$XDG_RUNTIME_DIR/lookups"
+"$MACHINES" >/dev/null
+assert_equal "do not cache Match rules" "$(cat "$XDG_RUNTIME_DIR/lookups")" "lookup"
 finish

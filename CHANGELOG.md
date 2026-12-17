@@ -2,6 +2,8 @@
 
 ## 0.1.1 (unreleased)
 
+- Reuse static SSH routes between picker calls. Peer availability stays live.
+
 - A new host key is trusted without asking only for a peer of the tailnet
   Tailscale is connected to, not for any address in Tailscale's range.
 - `control --private` no longer reuses a mirrored window of the same machine,
