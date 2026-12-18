@@ -41,14 +41,15 @@ JSON
 JSON
 }
 
-mkdir -p "$WORK/conf.d"
-cat >"$WORK/conf.d/extra.conf" <<'CONFIG'
+export HOME="$WORK/home"
+mkdir -p "$HOME/.ssh/conf.d"
+cat >"$HOME/.ssh/conf.d/extra.conf" <<'CONFIG'
 Host=incbox
   HostName incbox.example.net
 CONFIG
 
-mkdir -p "$WORK/quoted dir"
-cat >"$WORK/quoted dir/more.conf" <<'CONFIG'
+mkdir -p "$HOME/.ssh/quoted dir"
+cat >"$HOME/.ssh/quoted dir/more.conf" <<'CONFIG'
 Host quotedinc
   HostName quotedinc.example.net
 CONFIG
@@ -250,4 +251,13 @@ printf 'Match all\n  Port 2222\n' >>"$HOME/.ssh/config"
 : >"$XDG_RUNTIME_DIR/lookups"
 "$MACHINES" >/dev/null
 assert_equal "do not cache Match rules" "$(cat "$XDG_RUNTIME_DIR/lookups")" "lookup"
+
+# Even in a subdirectory, relative user includes start at ~/.ssh.
+mkdir -p "$HOME/.ssh/lab hosts" "$HOME/.ssh/conf.d/lab hosts"
+echo 'Include "lab hosts/*.conf"' >"$HOME/.ssh/conf.d/extra.conf"
+echo 'Host nested' >"$HOME/.ssh/lab hosts/node.conf"
+echo 'Host decoy' >"$HOME/.ssh/conf.d/lab hosts/node.conf"
+echo 'Include conf.d/*.conf' >"$HOME/.ssh/config"
+assert_equal "nested includes use the user SSH directory" "$("$MACHINES")" "nested${TAB}ssh"
+
 finish
