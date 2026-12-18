@@ -133,12 +133,13 @@ check desk
 assert_contains "a machine without gliff is named" "$(cat "$LOG/notifications")" "Gliff is not installed on desk"
 
 scenario "" 30 1
-started=$SECONDS
+started_us=${EPOCHREALTIME//[!0-9]/}
 check desk
 assert_equal "a machine that does not answer fails" "$?" "1"
 assert_contains "and is named" "$(cat "$LOG/notifications")" "No answer from desk"
-(( SECONDS - started <= 3 ))
-assert_equal "without a long wait" "$?" "0"
+elapsed_us=$(( ${EPOCHREALTIME//[!0-9]/} - started_us ))
+(( elapsed_us >= 1000000 && elapsed_us <= 4000000 ))
+assert_equal "wait for the full answer timeout without a long wait" "$?" "0"
 
 banner="# Tailscale SSH requires an additional check.
 # To authenticate, visit: https://login.tailscale.com/a/abc123"
