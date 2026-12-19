@@ -17,7 +17,8 @@
   Gliff gets no frames from vkms.
 - `control` gives each machine's Gliff window a config of its own
   (`~/.local/state/omarchy/screen/gliff/`), so it no longer reopens and
-  streams every machine that was open last time (gliff#149).
+  streams every machine that was open last time (gliff#149). A private and a
+  mirrored window of one machine each have their own.
 - `control` mirrors a screen larger than this one with Gliff's
   `--low-bandwidth` (one 4:2:0 stream). `OMARCHY_SCREEN_LOW_BANDWIDTH=1` or
   `=0` asks for it always or never.

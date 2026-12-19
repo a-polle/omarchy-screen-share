@@ -100,6 +100,7 @@ echo 'open = ["lap"]' >"$WORK/config/gliff/config.toml"
 touch "$WORK/config/.env-like"
 # The config each launched Gliff gets: a directory of hw's own.
 CFG="XDG_CONFIG_HOME=$WORK/state/omarchy/screen/gliff/m-hw/config"
+CFGP="XDG_CONFIG_HOME=$WORK/state/omarchy/screen/gliff/m-hw-private/config"
 
 control hw
 assert_equal "a machine not shown yet is opened in Gliff" "$(cat "$LOG/launched")" "-f uwsm-app -- env $CFG gliff -- hw"
@@ -107,7 +108,7 @@ assert_equal "and nothing else is touched" "$(cat "$LOG/dispatch" 2>/dev/null)" 
 assert_contains "pgrep is scoped to the current user" "$(cat "$LOG/pgrep")" "-u $(id -u)"
 
 control hw --private
-assert_equal "--private asks for a screen of its own" "$(cat "$LOG/launched")" "-f uwsm-app -- env $CFG gliff --headless -- hw"
+assert_equal "--private asks for a screen of its own" "$(cat "$LOG/launched")" "-f uwsm-app -- env $CFGP gliff --headless -- hw"
 
 touch "$WORK/has-launch-app"
 control hw
@@ -133,7 +134,7 @@ assert_contains "and makes it fullscreen" "$log" 'hl.dsp.window.fullscreen({ mod
 assert_contains "and keeps it awake" "$log" 'hl.dsp.window.tag({ tag = "+noidle", window = "address:0xabc" })'
 
 control hw --private
-assert_equal "--private does not reuse a mirrored session" "$(cat "$LOG/dispatch" 2>/dev/null)/$(cat "$LOG/launched")" "/-f uwsm-app -- env $CFG gliff --headless -- hw"
+assert_equal "--private does not reuse a mirrored session" "$(cat "$LOG/dispatch" 2>/dev/null)/$(cat "$LOG/launched")" "/-f uwsm-app -- env $CFGP gliff --headless -- hw"
 
 session "--headless "
 control hw --private
@@ -163,7 +164,7 @@ rm -f "$WORK/windows" "$WORK/opens" "$WORK/procs" "$WORK/opens-procs"
 
 touch "$WORK/no-display"
 control hw
-assert_equal "a machine with no monitor gets a screen of its own" "$(cat "$LOG/launched")" "-f uwsm-app -- env $CFG gliff --headless -- hw"
+assert_equal "a machine with no monitor gets a screen of its own" "$(cat "$LOG/launched")" "-f uwsm-app -- env $CFGP gliff --headless -- hw"
 control hw --mirror
 assert_equal "unless --mirror is asked for, which mirrors its 1920x1080 headless screen low-bandwidth" "$(cat "$LOG/launched")" "-f uwsm-app -- env $CFG gliff --server-bin gliff-server --low-bandwidth -- hw"
 rm "$WORK/no-display"
@@ -173,14 +174,14 @@ echo 2520x1680 >"$WORK/far-size"
 control hw
 assert_equal "a mirror larger than this screen is sent low-bandwidth" "$(cat "$LOG/launched")" "-f uwsm-app -- env $CFG gliff --server-bin gliff-server --low-bandwidth -- hw"
 control hw --private
-assert_equal "a private screen keeps full colour" "$(cat "$LOG/launched")" "-f uwsm-app -- env $CFG gliff --headless -- hw"
+assert_equal "a private screen keeps full colour" "$(cat "$LOG/launched")" "-f uwsm-app -- env $CFGP gliff --headless -- hw"
 OMARCHY_SCREEN_LOW_BANDWIDTH=0 control hw
 assert_equal "OMARCHY_SCREEN_LOW_BANDWIDTH=0 keeps full colour" "$(cat "$LOG/launched")" "-f uwsm-app -- env $CFG gliff -- hw"
 echo 1366x768 >"$WORK/far-size"
 control hw
 assert_equal "a mirror the size of this screen keeps full colour" "$(cat "$LOG/launched")" "-f uwsm-app -- env $CFG gliff -- hw"
 OMARCHY_SCREEN_LOW_BANDWIDTH=1 control hw --private
-assert_equal "OMARCHY_SCREEN_LOW_BANDWIDTH=1 asks for it always" "$(cat "$LOG/launched")" "-f uwsm-app -- env $CFG gliff --headless --server-bin gliff-server --low-bandwidth -- hw"
+assert_equal "OMARCHY_SCREEN_LOW_BANDWIDTH=1 asks for it always" "$(cat "$LOG/launched")" "-f uwsm-app -- env $CFGP gliff --headless --server-bin gliff-server --low-bandwidth -- hw"
 rm "$WORK/far-size"
 
 window "hw — Gliff" >"$WORK/windows"
@@ -201,6 +202,24 @@ control hw
 assert_equal "links follow the real config on the next run" "$(ls -A "$dir" | tr '\n' ' ')" ".env-like gliff hypr "
 assert_equal "and what Gliff wrote there stays" "$(cat "$dir/gliff/config.toml")" 'open = ["hw"]'
 assert_equal "the real Gliff config is untouched" "$(cat "$WORK/config/gliff/config.toml")" 'open = ["lap"]'
+# A Gliff may be running from the directory: links that are right stay put.
+before=$(stat -c %i "$dir/hypr")
+control hw
+assert_equal "a link that is right is left alone" "$(stat -c %i "$dir/hypr")" "$before"
+ln -sfn /nowhere-else "$dir/hypr"
+control hw
+assert_equal "a link that leads elsewhere is put right" "$(readlink "$dir/hypr")" "$WORK/config/hypr"
+# Something wrote a real entry here, and the real config gains one by that name.
+mkdir -p "$dir/pulse" && touch "$dir/pulse/cookie"
+mkdir -p "$WORK/config/pulse"
+control hw
+assert_equal "an entry written there stays" "$(ls "$dir/pulse")" "cookie"
+assert_equal "and hw's Gliff still gets its own config" "$(cat "$LOG/launched")" "-f uwsm-app -- env $CFG gliff -- hw"
+rm -r "$WORK/config/pulse"
+control hw --private
+assert_equal "a private window has a directory apart" "$(cat "$LOG/launched")" "-f uwsm-app -- env $CFGP gliff --headless -- hw"
+assert_equal "with the same links" "$(ls -A "$WORK/state/omarchy/screen/gliff/m-hw-private/config" | tr '\n' ' ')" ".env-like hypr "
+
 control lap
 assert_contains "another machine gets a directory of its own" "$(cat "$LOG/launched")" "screen/gliff/m-lap/config gliff -- lap"
 touch "$WORK/not-a-dir"

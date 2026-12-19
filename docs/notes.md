@@ -81,7 +81,11 @@ The theme is unaffected: Gliff reads it from `~/.local/state/omarchy`.
 streaming in the background. Opening a Mac mini from the café also streamed
 the laptop's 2520x1680 screen over the same Wi-Fi. So each machine's window gets a config
 directory of its own under `~/.local/state/omarchy/screen/gliff/`, kept
-between runs, and only ever reopens that machine.
+between runs, and only ever reopens that machine. A private window has a
+directory apart from a mirrored one, since both can be open at once. A Gliff
+may still run from the directory when the next one starts, so its links are
+never taken down and made again: dead ones go, missing ones come, and a
+wrong one is swapped by a rename.
 
 **A second `gliff <host>` is a second session.** Gliff does not hand a host to
 a running instance, so `control` looks for a window that already shows the
