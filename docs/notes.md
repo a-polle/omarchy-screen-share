@@ -25,6 +25,44 @@ scale 2), December 2026.
 | unlocking a locked machine through control | not tried; Gliff's README says it works |
 | five minutes of extend with nobody touching the far machine | not tried; rests on the `noidle` result above |
 
+## Speed between the machines
+
+Measured on 2026-12-19 with `gliff-probe stream-bench` through an `ssh -L`
+tunnel, 12 s per run, a scrolling terminal on the far screen, 3 runs per
+setting. The 2012 MacBook Air sat on a café's 2.4 GHz Wi-Fi (1 to 7 Mbit/s
+from home through Tailscale SSH), the Mac minis at home.
+
+| Client from server | mirror 1080p 4:4:4 | mirror 4:2:0 | private 1366x768 | private 4:2:0 |
+|---|---|---|---|---|
+| MacBook Air from Mac mini 2018 | 15 fps, 20 gaps | 31 fps, 5 gaps | 43 fps, 6 gaps | 36 fps, 7 gaps |
+| 11th-gen laptop from Mac mini 2018 | 28 fps, 7 gaps | 31 fps, 2 gaps | 53 fps, 3 gaps | 56 fps, 1 gap |
+| MacBook Air from Mac mini 2012 (Ivy Bridge) | 16 fps, 27 gaps | 21 fps, 14 gaps | 21 fps, 16 gaps | 27 fps, 5 gaps |
+
+A gap is a frame interval over 100 ms. What follows from it:
+
+- A private screen sized to the window gives two to three times the frame
+  rate of mirroring a 1920x1080 virtual screen into it. Even on the home
+  network, mirroring the minis' headless output stayed near 32 fps, while a
+  private screen reached 56.
+- On a mirror, one 4:2:0 stream (`--low-bandwidth`) raised the frame rate in
+  all six pairs measured more than once, by 1.1 to 2 times, most over slow
+  links. Single runs between machines on the home network showed no
+  difference, and one (the 11th-gen laptop from the Ivy Bridge mini) was 17 %
+  slower. On a private screen it made no steady difference, so the kit sends
+  4:2:0 only for mirrors larger than this screen, where the colour detail is
+  lost in the shrinking anyway.
+- Gliff's own adaptation keeps 4:4:4 and lowers the frame rate cap to 15 on a
+  slow link. That is its stated choice (sharpness before frame rate).
+- Ivy Bridge (i965) encodes 1080p 4:4:4 in 35 to 40 ms a frame and prints
+  "Unrepairable overflow!" in CBR, which Gliff works around only on Haswell.
+  An Ivy Bridge machine is a slow server whatever the link.
+- A machine whose Hyprland runs on vkms (no GPU driver bound) gives no frames
+  when mirrored, even with `--capture shm`, and 5 to 12 fps as a private
+  screen on the CPU.
+- stream-bench's latency figure is off by twice the clock offset when a clock
+  is not synchronised (a machine 750 ms fast showed 1.5 s). Use it only
+  between machines with NTP.
+
 ## Findings
 
 **Gliff asks `ssh -G` before it connects.** Since 0.4.2 the client runs

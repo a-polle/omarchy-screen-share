@@ -10,8 +10,16 @@
 - `install.sh` no longer leaves temporary files behind in `/tmp`.
 - A new host key is trusted without asking only for a peer of the tailnet
   Tailscale is connected to, not for any address in Tailscale's range.
+- `control` gives a machine with no monitor plugged in a screen of its own,
+  sized to the window, instead of shrinking its virtual screen to fit. The
+  picture is sharp and there is less video to send. `--mirror` mirrors anyway.
+  A virtual connector (vkms, a VM's screen) does not count as a monitor:
+  Gliff gets no frames from vkms.
+- `control` mirrors a screen larger than this one with Gliff's
+  `--low-bandwidth` (one 4:2:0 stream). `OMARCHY_SCREEN_LOW_BANDWIDTH=1` or
+  `=0` asks for it always or never.
 - `control --private` no longer reuses a mirrored window of the same machine,
-  and a plain `control` no longer reuses a private one.
+  and `control --mirror` no longer reuses a private one.
 - Quoted `Include` paths and `Host` aliases in `~/.ssh/config` are read, and
   machines behind one gateway on different ports each get a row.
 - The menu rows have ids of their own (`trigger.share.screen-share.*`), so they

@@ -11,7 +11,8 @@ usage() {
   cat <<USAGE
 Usage: omarchy-screen <command> [machine]
 
-  control [machine] [--private] [--fullscreen]   Use another machine's desktop from here
+  control [machine] [--private | --mirror] [--fullscreen]
+                                                 Use another machine's desktop from here
   extend [machine] [--stop]                      Use its display as one more monitor of this one
   present [machine] [--stop]                     Show this screen on its display
   machines                                       List the machines that can be picked

@@ -10,6 +10,7 @@ CONTROL="$KIT_DIR/bin/omarchy-screen-control"
 stub hyprctl <<STUB
 case "\$1" in
 clients) cat "$WORK/windows" 2>/dev/null || echo "[]" ;;
+monitors) echo '[{"name":"eDP-1","width":1366,"height":768,"focused":true},{"name":"DP-1","width":3840,"height":2160,"focused":false}]' ;;
 dispatch) printf '%s\n' "\$2" >>"$LOG/dispatch" ;;
 esac
 STUB
@@ -68,7 +69,10 @@ if [[ -e "$WORK/unreachable" ]]; then
   echo "ssh: connect to host hw port 22: Connection timed out" >&2
   exit 255
 fi
-echo /usr/bin/gliff
+if [[ \${!#} == *no-display* ]]; then
+  if [[ -e "$WORK/no-display" ]]; then echo no-display; else echo "display \$(cat "$WORK/far-size" 2>/dev/null || echo 1366x768)"; fi
+fi
+exit 0
 STUB
 stub omarchy-runs-tailscale <<'STUB'
 exit 0
@@ -127,8 +131,10 @@ assert_equal "--private does not reuse a mirrored session" "$(cat "$LOG/dispatch
 session "--headless "
 control hw --private
 assert_equal "--private reuses a private session" "$(cat "$LOG/dispatch")/$(cat "$LOG/launched" 2>/dev/null)" 'hl.dsp.focus({ window = "address:0xabc" })/'
+control hw --mirror
+assert_equal "and --mirror does not" "$(cat "$LOG/dispatch" 2>/dev/null)/$(cat "$LOG/launched")" "/-f uwsm-app -- gliff -- hw"
 control hw
-assert_equal "and a mirrored request does not" "$(cat "$LOG/dispatch" 2>/dev/null)/$(cat "$LOG/launched")" "/-f uwsm-app -- gliff -- hw"
+assert_equal "a plain control takes either kind" "$(cat "$LOG/dispatch")/$(cat "$LOG/launched" 2>/dev/null)" 'hl.dsp.focus({ window = "address:0xabc" })/'
 
 session ""
 window "mbp15 — Gliff" >"$WORK/windows"
@@ -147,6 +153,34 @@ log=$(cat "$LOG/dispatch" 2>/dev/null)
 assert_contains "--fullscreen fills this display" "$log" 'hl.dsp.window.fullscreen({ mode = "fullscreen", action = "set", window = "address:0xabc" })'
 assert_contains "and keeps it awake" "$log" 'hl.dsp.window.tag({ tag = "+noidle", window = "address:0xabc" })'
 rm -f "$WORK/windows" "$WORK/opens" "$WORK/procs" "$WORK/opens-procs"
+
+touch "$WORK/no-display"
+control hw
+assert_equal "a machine with no monitor gets a screen of its own" "$(cat "$LOG/launched")" "-f uwsm-app -- gliff --headless -- hw"
+control hw --mirror
+assert_equal "unless --mirror is asked for, which mirrors its 1920x1080 headless screen low-bandwidth" "$(cat "$LOG/launched")" "-f uwsm-app -- gliff --server-bin gliff-server --low-bandwidth -- hw"
+rm "$WORK/no-display"
+
+# A mirrored screen larger than the monitor here goes as one 4:2:0 stream.
+echo 2520x1680 >"$WORK/far-size"
+control hw
+assert_equal "a mirror larger than this screen is sent low-bandwidth" "$(cat "$LOG/launched")" "-f uwsm-app -- gliff --server-bin gliff-server --low-bandwidth -- hw"
+control hw --private
+assert_equal "a private screen keeps full colour" "$(cat "$LOG/launched")" "-f uwsm-app -- gliff --headless -- hw"
+OMARCHY_SCREEN_LOW_BANDWIDTH=0 control hw
+assert_equal "OMARCHY_SCREEN_LOW_BANDWIDTH=0 keeps full colour" "$(cat "$LOG/launched")" "-f uwsm-app -- gliff -- hw"
+echo 1366x768 >"$WORK/far-size"
+control hw
+assert_equal "a mirror the size of this screen keeps full colour" "$(cat "$LOG/launched")" "-f uwsm-app -- gliff -- hw"
+OMARCHY_SCREEN_LOW_BANDWIDTH=1 control hw --private
+assert_equal "OMARCHY_SCREEN_LOW_BANDWIDTH=1 asks for it always" "$(cat "$LOG/launched")" "-f uwsm-app -- gliff --headless --server-bin gliff-server --low-bandwidth -- hw"
+rm "$WORK/far-size"
+
+window "hw — Gliff" >"$WORK/windows"
+printf '777 1 /usr/bin/gliff --server-bin gliff-server --low-bandwidth -- hw\n4242 777 ssh -T -o Compression=no -- hw gliff-server --low-bandwidth --stdio --output auto\n' >"$WORK/procs"
+control hw
+assert_equal "a low-bandwidth session is found too" "$(cat "$LOG/dispatch" 2>/dev/null)/$(cat "$LOG/launched" 2>/dev/null)" 'hl.dsp.focus({ window = "address:0xabc" })/'
+rm -f "$WORK/windows" "$WORK/procs"
 
 touch "$WORK/sharing"
 control hw

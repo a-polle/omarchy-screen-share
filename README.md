@@ -81,8 +81,14 @@ screen and unlock it there, as Gliff describes.
 - **Control** mirrors the screen in use, so someone at that machine sees what
   you do. `--private` gives you a screen of your own there instead, and
   `--private --fullscreen` turns the machine you are at into one more monitor
-  of the far one. While the pointer is over the picture, shortcuts go to the
-  far machine too; Shift+Escape hands them back.
+  of the far one. A machine with no monitor plugged in gets a screen of its
+  own anyway, sized to your window, so its picture is not shrunk to fit.
+  `--mirror` mirrors it regardless. A mirrored screen larger than yours is
+  sent with less colour detail (Gliff's `--low-bandwidth`), which it loses in
+  the shrinking anyway, and moves up to twice as smoothly on a slow link.
+  `OMARCHY_SCREEN_LOW_BANDWIDTH=1` asks for that always, `=0` never. While the
+  pointer is over the picture, shortcuts go to the far machine too;
+  Shift+Escape hands them back.
 - **Present is not view-only.** Whoever sits at the far machine can use its
   keyboard and mouse on your desktop while you present.
 - **Extend and present need the far machine unlocked**, since a window has to

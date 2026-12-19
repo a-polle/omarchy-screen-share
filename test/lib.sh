@@ -10,7 +10,7 @@ mkdir -p "$STUBS" "$LOG"
 trap 'rm -rf "$WORK"' EXIT
 
 # Settings from the machine running the tests must not change what they see.
-unset OMARCHY_SCREEN_VIDEO GLIFF_VIDEO OMARCHY_SCREEN_RETRIES OMARCHY_SCREEN_RETRY_SECONDS
+unset OMARCHY_SCREEN_VIDEO GLIFF_VIDEO OMARCHY_SCREEN_RETRIES OMARCHY_SCREEN_RETRY_SECONDS OMARCHY_SCREEN_LOW_BANDWIDTH
 unset OMARCHY_SCREEN_APPS_DIR
 
 # Nothing a test installs may reach this machine's own app launcher.

@@ -197,4 +197,48 @@ done
 check hw extra
 assert_equal "extra arguments are refused" "$?" "2"
 
+scenario "" 0 0
+out=$(check --report-display hw)
+assert_equal "--report-display says display where it cannot tell a size" "$?/$out" "0/display"
+assert_contains "and asks the machine for its monitors" "$(cat "$LOG/ssh")" "/sys/class/drm/card*-*/status"
+
+# The question itself, run against made-up connectors: what counts as a monitor.
+# An entry is <connector>=<status>[:<preferred mode>].
+stub gliff <<<'exit 0'
+probe=$(sed -n 's/.* -- hw \(command -v gliff >.*\)$/\1/p' "$LOG/ssh")
+sysfs() {
+  rm -rf "$WORK/drm"
+  local entry
+  for entry in "$@"; do
+    local name="${entry%%=*}" rest="${entry#*=}"
+    mkdir -p "$WORK/drm/card0-$name"
+    echo "${rest%%:*}" >"$WORK/drm/card0-$name/status"
+    [[ $rest == *:* ]] && printf '%s\n1280x720\n' "${rest#*:}" >"$WORK/drm/card0-$name/modes"
+  done
+  PATH="$STUBS:$PATH" bash -c "${probe//\/sys\/class\/drm/$WORK/drm}"
+}
+assert_equal "a connected HDMI monitor counts, with its preferred mode" "$(sysfs HDMI-A-1=connected:1920x1080 DP-1=disconnected:2560x1440)" "display 1920x1080"
+assert_equal "a laptop panel counts" "$(sysfs eDP-1=connected:2520x1680)" "display 2520x1680"
+assert_equal "a monitor without modes still counts" "$(sysfs DP-1=connected)" "display "
+assert_equal "only disconnected ports is no display" "$(sysfs HDMI-A-1=disconnected DP-1=disconnected)" "no-display"
+assert_equal "a vkms or VM virtual connector is no display" "$(sysfs Virtual-1=connected HDMI-A-1=disconnected)" "no-display"
+assert_equal "no connectors at all is no display" "$(mkdir -p "$WORK/empty"; PATH="$STUBS:$PATH" bash -c "${probe//\/sys\/class\/drm/$WORK/empty}")" "no-display"
+
+scenario "" 0 0 no-display
+out=$(check --report-display hw)
+assert_equal "and says when none is" "$?/$out" "0/no-display"
+
+scenario "" 0 0 $'display 1920x1080\ndisplay 2520x1680\ndisplay 1280x1024'
+out=$(check --report-display hw)
+assert_equal "of several monitors it names the largest" "$?/$out" "0/display 2520x1680"
+
+scenario "" 0 0 $'display 1920x1080i\ndisplay \e[31m9x9;rm\ndisplay 99999999x2'
+out=$(check --report-display hw)
+assert_equal "and takes only well-formed sizes" "$out" "display 1920x1080"
+assert_equal "and leaves no temp file" "$(ls -A "$WORK/run")" ""
+
+out=$(check hw)
+assert_equal "without --report-display it says nothing" "$out" ""
+assert_contains "and asks only for gliff" "$(cat "$LOG/ssh")" "-- hw command -v gliff"
+
 finish

@@ -1,7 +1,7 @@
 #!/bin/bash
 
 # omarchy:summary=Use another machine's desktop from here, as if sitting at it
-# omarchy:args=[machine] [--private] [--fullscreen]
+# omarchy:args=[machine] [--private | --mirror] [--fullscreen]
 # omarchy:examples=omarchy screen control | omarchy screen control hw | omarchy screen control hw --private --fullscreen
 
 # Opens Gliff (Remote Omarchy) on the machine: its live desktop in a window,
@@ -11,7 +11,15 @@
 #
 # --private asks for a screen of its own on that machine instead of mirroring
 # the one in use. With --fullscreen too, this display becomes one more monitor
-# of that machine.
+# of that machine. A machine with no monitor plugged in gets one of its own
+# anyway, sized to this window: mirroring would shrink its screen to fit and
+# blur the text. --mirror mirrors it regardless.
+#
+# A mirrored screen larger than this one is shrunk to fit anyway, so it is
+# sent as one 4:2:0 stream (gliff-server --low-bandwidth) instead of full 4:4:4
+# colour: on a slow link that doubles the frame rate, and the colour detail it
+# drops would not survive the shrinking. OMARCHY_SCREEN_LOW_BANDWIDTH=1 asks
+# for it always, =0 never.
 
 set -uo pipefail
 shopt -u patsub_replacement 2>/dev/null || true
@@ -19,10 +27,11 @@ shopt -u patsub_replacement 2>/dev/null || true
 GLYPH=$'\U000f0379'
 BIN_DIR=$(dirname -- "$(realpath -- "${BASH_SOURCE[0]}")")
 
-machine="" saw_machine=0 private=0 fullscreen=0
+# private: 1 a screen of its own, 0 mirror, -1 decided by the machine.
+machine="" saw_machine=0 private=-1 fullscreen=0
 
 usage() {
-  echo "Usage: omarchy-screen-control [machine] [--private] [--fullscreen]"
+  echo "Usage: omarchy-screen-control [machine] [--private | --mirror] [--fullscreen]"
 }
 
 text() {
@@ -49,6 +58,7 @@ fail() {
 while (( $# > 0 )); do
   case "$1" in
   --private) private=1 ;;
+  --mirror) private=0 ;;
   --fullscreen) fullscreen=1 ;;
   -h | --help)
     usage
@@ -83,11 +93,12 @@ fi
 # The Gliff window holding a session with the machine, found through the ssh
 # each session runs, so a tab in the background counts too. Only a window
 # started for the same kind of screen counts: a private one runs
-# `gliff --headless`, a mirrored one does not.
+# `gliff --headless`, a mirrored one does not. Undecided (-1), either counts.
 window_showing() {
   local machine="$1" private="$2" uid pattern pid parent headless address=""
   uid=$(id -u)
-  pattern="^ssh .* -- $(printf '%s' "$machine" | sed 's/[][\.*^$+?(){}|]/\\&/g') gliff-server --stdio"
+  # Server flags (--server-bin 'gliff-server --low-bandwidth') sit before --stdio.
+  pattern="^ssh .* -- $(printf '%s' "$machine" | sed 's/[][\.*^$+?(){}|]/\\&/g') gliff-server( -[^ ]+)* --stdio"
 
   while read -r pid; do
     [[ -n $pid ]] || continue
@@ -98,7 +109,7 @@ window_showing() {
     else
       headless=0
     fi
-    (( headless == private )) || continue
+    (( private < 0 || headless == private )) || continue
 
     address=$(hyprctl clients -j | jq -r --argjson pid "$parent" \
       'first(.[] | select(.class == "gliff" and .pid == $pid) | .address) // empty')
@@ -106,6 +117,28 @@ window_showing() {
   done < <(pgrep -u "$uid" -f -- "$pattern")
 
   printf '%s' "$address"
+}
+
+# Whether to send one 4:2:0 stream: asked for, or a mirrored screen with more
+# pixels than the monitor this window opens on.
+low_bandwidth() {
+  local display="$1" far here
+  case "${OMARCHY_SCREEN_LOW_BANDWIDTH:-}" in
+  1) return 0 ;;
+  0) return 1 ;;
+  esac
+  (( ! private )) || return 1
+  if [[ $display == no-display ]]; then
+    # Mirrored anyway (--mirror): Hyprland's headless output, 1920x1080.
+    far=$(( 1920 * 1080 ))
+  elif [[ $display =~ ^display\ ([0-9]+)x([0-9]+)$ ]]; then
+    far=$(( BASH_REMATCH[1] * BASH_REMATCH[2] ))
+  else
+    return 1
+  fi
+  here=$(hyprctl monitors -j 2>/dev/null | jq -r 'first(.[] | select(.focused)) | .width * .height' 2>/dev/null)
+  [[ $here =~ ^[0-9]+$ ]] || return 1
+  (( far > here ))
 }
 
 make_fullscreen() {
@@ -143,11 +176,18 @@ else
     fail "$(text screen.gliffMissingLocal "Gliff is not installed on this machine")"
   fi
 
-  "$BIN_DIR/omarchy-screen-check" "$machine" || exit 1
+  display=$("$BIN_DIR/omarchy-screen-check" --report-display "$machine") || exit 1
+  if (( private < 0 )); then
+    private=0
+    [[ $display == no-display ]] && private=1
+  fi
 
   args=()
   if (( private )); then
     args+=(--headless)
+  fi
+  if low_bandwidth "$display"; then
+    args+=(--server-bin "gliff-server --low-bandwidth")
   fi
 
   # omarchy-launch-app arrived after Omarchy 4.6.
