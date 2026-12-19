@@ -1,22 +1,25 @@
 #!/bin/bash
 
-# Install the omarchy-screen commands for this user, and their rows in the
-# Omarchy menu under Trigger > Share > Screen.
+# Install the omarchy-screen commands for this user, their rows in the Omarchy
+# menu under Trigger > Share > Screen, and Screen Control in the app launcher.
 #
 #   ./install.sh              install, or update an earlier install
 #   ./install.sh --check      say what is missing on this machine; change nothing
 #   ./install.sh --dry-run    say what would change; change nothing
 #   ./install.sh --uninstall  take out exactly what install put in
 #
-# Only two places are written: the commands go to ~/.local/bin and the menu
+# Only three places are written: the commands go to ~/.local/bin, the menu
 # rows go, between two marker lines, into
-# ~/.config/omarchy/extensions/omarchy-menu.jsonc (backed up first).
+# ~/.config/omarchy/extensions/omarchy-menu.jsonc (backed up first), and the
+# launcher entry goes to ~/.local/share/applications.
 
 set -euo pipefail
 
 KIT_DIR=$(dirname -- "$(realpath -- "${BASH_SOURCE[0]}")")
 BIN_DIR="${OMARCHY_SCREEN_BIN_DIR:-$HOME/.local/bin}"
 MENU_FILE="${OMARCHY_SCREEN_MENU_FILE:-$HOME/.config/omarchy/extensions/omarchy-menu.jsonc}"
+APPS_DIR="${OMARCHY_SCREEN_APPS_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/applications}"
+DESKTOP_FILE="$APPS_DIR/omarchy-screen-control.desktop"
 OMARCHY_DIR="${OMARCHY_PATH:-/usr/share/omarchy}"
 
 COMMANDS=(
@@ -34,6 +37,9 @@ BLOCK_BEGIN="// >>> omarchy-screen-share"
 BLOCK_END="// <<< omarchy-screen-share"
 CREATED_NOTE="(this file was created for it)"
 
+# Marks the launcher entry as the kit's, so uninstall never takes another one.
+DESKTOP_MARK="X-Omarchy-Screen-Share=true"
+
 # The rows hide themselves once Omarchy ships the commands itself.
 GUARD="[[ ! -x \${OMARCHY_PATH:-/usr/share/omarchy}/bin/omarchy-screen-control ]]"
 
@@ -48,11 +54,14 @@ cleanup_tmp() {
 }
 trap cleanup_tmp EXIT
 
+# make_tmp <variable> [template]: a temporary file, removed on exit, whose path
+# goes into the variable. Called in $(...), the list of files to remove would
+# be the subshell's, and the file would be left behind.
 make_tmp() {
   local f
-  f=$(mktemp "${1:-${TMPDIR:-/tmp}/omarchy-screen-install.XXXXXX}")
+  f=$(mktemp "${2:-${TMPDIR:-/tmp}/omarchy-screen-install.XXXXXX}") || return 1
   TMP_FILES+=("$f")
-  printf '%s' "$f"
+  printf -v "$1" '%s' "$f"
 }
 
 usage() {
@@ -161,7 +170,7 @@ atomic_write() {
   local src="$1" dst="$2" dir stage
   dir=$(dirname -- "$dst")
   mkdir -p "$dir"
-  stage=$(make_tmp "$dir/.omarchy-menu.XXXXXX")
+  make_tmp stage "$dir/.omarchy-menu.XXXXXX"
   if [[ -e $dst ]]; then
     chmod --reference="$dst" "$stage" 2>/dev/null || true
   fi
@@ -265,8 +274,8 @@ install_commands() {
 install_menu() {
   local new base note=""
 
-  new=$(make_tmp)
-  base=$(make_tmp)
+  make_tmp new
+  make_tmp base
 
   if [[ ! -e $MENU_FILE ]]; then
     {
@@ -316,7 +325,7 @@ uninstall_menu() {
 
   [[ -e $MENU_FILE ]] && has_block "$MENU_FILE" || return 0
 
-  new=$(make_tmp)
+  make_tmp new
   strip_block "$MENU_FILE" "$new" || rc=$?
   if (( rc == 2 )); then
     echo "install.sh: could not take the rows out of $MENU_FILE and keep it readable; remove the marked block by hand." >&2
@@ -352,6 +361,90 @@ uninstall_commands() {
   done
 }
 
+# A path as one argument of a desktop entry's Exec key. Quoted, a backslash
+# takes four backslashes and " ` $ take two, since the file's own escapes are
+# read before Exec's; a % is doubled.
+exec_arg() {
+  local path="$1" out="" ch i
+
+  if [[ $path =~ ^[A-Za-z0-9/._+-]+$ ]]; then
+    printf '%s' "$path"
+    return 0
+  fi
+
+  for (( i = 0; i < ${#path}; i++ )); do
+    ch="${path:i:1}"
+    case "$ch" in
+    '\') out+='\\\\' ;;
+    '"' | '`' | '$') out+='\\'"$ch" ;;
+    '%') out+='%%' ;;
+    $'\n' | $'\r') return 1 ;;
+    *) out+="$ch" ;;
+    esac
+  done
+  printf '"%s"' "$out"
+}
+
+desktop_entry() {
+  local exec
+
+  exec=$(exec_arg "$BIN_DIR/omarchy-screen-control") || return 1
+  cat <<ENTRY
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=Screen Control
+GenericName=Remote Desktop
+Comment=Use another machine's desktop from here
+Exec=$exec
+Icon=gliff
+Terminal=false
+Categories=Network;RemoteAccess;
+Keywords=remote;desktop;screen;control;share;ssh;tailscale;
+$DESKTOP_MARK
+ENTRY
+}
+
+is_ours() {
+  grep -qxF -- "$DESKTOP_MARK" "$1" 2>/dev/null
+}
+
+install_launcher() {
+  local new stage
+
+  if [[ -e $DESKTOP_FILE ]] && ! is_ours "$DESKTOP_FILE"; then
+    echo "$DESKTOP_FILE is not this kit's; left as it is, so Screen Control is not in the app launcher."
+    return 0
+  fi
+
+  make_tmp new || return 1
+  if ! desktop_entry >"$new"; then
+    echo "install.sh: $BIN_DIR cannot go into a launcher entry, so Screen Control is not in the app launcher." >&2
+    return 1
+  fi
+
+  if cmp -s "$new" "$DESKTOP_FILE"; then
+    echo "Screen Control is already in the app launcher"
+    return 0
+  fi
+
+  say "add Screen Control to the app launcher ($DESKTOP_FILE)"
+  (( dry_run )) && return 0
+
+  mkdir -p "$APPS_DIR" &&
+    make_tmp stage "$APPS_DIR/.omarchy-screen-control.XXXXXX" &&
+    cat "$new" >"$stage" &&
+    chmod 644 "$stage" &&
+    mv -f -- "$stage" "$DESKTOP_FILE"
+}
+
+uninstall_launcher() {
+  [[ -e $DESKTOP_FILE ]] && is_ours "$DESKTOP_FILE" || return 0
+
+  say "remove Screen Control from the app launcher ($DESKTOP_FILE)"
+  (( dry_run )) || rm -f -- "$DESKTOP_FILE"
+}
+
 case "$mode" in
 check)
   check
@@ -359,6 +452,7 @@ check)
 uninstall)
   rc=0
   uninstall_menu || rc=1
+  uninstall_launcher || rc=1
   uninstall_commands || rc=1
   exit "$rc"
   ;;
@@ -376,6 +470,11 @@ install)
 
   install_commands
   install_menu
-  (( dry_run )) || echo "Done. Try: omarchy-screen control <machine>"
+  # The commands and menu rows work without it, so a launcher entry that
+  # cannot be written is said and the rest kept.
+  rc=0
+  install_launcher || rc=1
+  (( dry_run )) || (( rc )) || echo "Done. Open Screen Control, or try: omarchy-screen control <machine>"
+  exit "$rc"
   ;;
 esac

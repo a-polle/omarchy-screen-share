@@ -206,12 +206,17 @@ elif (( status != 0 )); then
   fail "$(text screen.gliffMissing "Gliff is not installed on %1" "$machine")"
 fi
 
-# The machine that was reached last is offered first next time.
+# The machine that was reached last is offered first next time. Every machine
+# reached is set up for a screen, so the picker offers those before the rest.
 state="${XDG_STATE_HOME:-$HOME/.local/state}/omarchy/screen"
 (
   umask 077
   mkdir -p "$state"
   tmp=$(mktemp "$state/.last.XXXXXX") || exit 0
   printf '%s\n' "$machine" >"$tmp" && mv -f "$tmp" "$state/last"
+  if ! grep -qxF -- "$machine" "$state/known" 2>/dev/null; then
+    tmp=$(mktemp "$state/.known.XXXXXX") || exit 0
+    { cat "$state/known" 2>/dev/null; printf '%s\n' "$machine"; } >"$tmp" && mv -f "$tmp" "$state/known"
+  fi
 ) 2>/dev/null || true
 exit 0

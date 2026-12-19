@@ -83,6 +83,7 @@ assert_contains "a new tailnet host key is trusted" "$(cat "$LOG/ssh")" "StrictH
 assert_contains "ssh disables forwarding and multiplexing" "$(cat "$LOG/ssh")" "-o ControlMaster=no -o ControlPath=none"
 assert_contains "and disables agent forwarding" "$(cat "$LOG/ssh")" "-o ForwardAgent=no -o ForwardX11=no -o ClearAllForwardings=yes -o PermitLocalCommand=no"
 assert_equal "and is remembered as the last one reached" "$(cat "$WORK/state/omarchy/screen/last")" "hw"
+assert_equal "and as set up" "$(cat "$WORK/state/omarchy/screen/known")" "hw"
 assert_equal "and no temp file is left" "$(ls -A "$WORK/run")" ""
 
 scenario "" 0 0
@@ -105,6 +106,11 @@ assert_equal "--ssh-options prints the host key option for a tailnet peer" "$out
 StrictHostKeyChecking=accept-new/"
 assert_equal "and nothing for another host" "$(PATH="$STUBS:$PATH" "$CHECK" --ssh-options lanbox)" ""
 
+check hw
+assert_equal "a machine is remembered as set up once" "$(cat "$WORK/state/omarchy/screen/known")" "hw
+lanbox
+cgnat"
+
 scenario "" 0 0
 check jumpbox
 assert_lacks "a ProxyJump host does not auto-accept unknown host keys" "$(cat "$LOG/ssh")" "StrictHostKeyChecking=accept-new"
@@ -119,6 +125,7 @@ check desk
 assert_equal "a refused key fails" "$?" "1"
 assert_contains "and names Setup > Security > SSHD" "$(cat "$LOG/notifications")" "desk does not accept this machine's SSH key Authorize it there under Setup > Security > SSHD"
 assert_equal "and is not remembered" "$(cat "$WORK/state/omarchy/screen/last")" "jumpbox"
+assert_lacks "or taken for set up" "$(cat "$WORK/state/omarchy/screen/known")" "desk"
 
 scenario "ssh: connect to host desk port 22: No route to host" 0 255
 check desk

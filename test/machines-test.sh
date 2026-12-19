@@ -131,9 +131,16 @@ STUB
 stub omarchy-notification-send <<STUB
 printf '%s\n' "\$*" >>"$LOG/notifications"
 STUB
+# The menu answers with the next line of $WORK/replies, or with desk.
 stub omarchy-menu-select <<STUB
 printf '%s\n' "\$@" >"$LOG/menu"
-printf 'desk\ttailnet\n'
+{ printf '%s\n' "\$@"; echo "--"; } >>"$LOG/menus"
+if [[ -s "$WORK/replies" ]]; then
+  head -n 1 "$WORK/replies"
+  sed -i 1d "$WORK/replies"
+else
+  printf 'desk\ttailnet\n'
+fi
 STUB
 
 list() {
@@ -224,6 +231,61 @@ laptop${TAB}tailnet"
 echo "gone" >"$WORK/state/omarchy/screen/last"
 assert_equal "a last machine that is not offered changes nothing" "$(list | head -n 1)" "laptop${TAB}tailnet"
 rm "$WORK/state/omarchy/screen/last"
+
+# Machines reached before are set up, and offered alone while any can be
+# reached, with a last row that opens the others.
+GLYPH=$'\U000f0379'
+OTHER=$'\U000f01d8'
+state="$WORK/state/omarchy/screen"
+pick() {
+  rm -f "$LOG/menus"
+  printf '%s' "${1:-}" >"$WORK/replies"
+  list "" --pick "Control"
+}
+
+printf 'server\nlaptop\n' >"$state/known"
+out=$(pick "server${TAB}ssh
+")
+assert_equal "a machine set up before is picked from the short list" "$out" "server"
+assert_equal "which holds the set-up machines in the usual order, then a row for the rest" "$(cat "$LOG/menus")" \
+  "Control
+${GLYPH}${TAB}laptop${TAB}tailnet
+${GLYPH}${TAB}server${TAB}ssh
+${OTHER}${TAB}Other machines${TAB}13 more
+--"
+
+out=$(pick "Other machines${TAB}13 more
+nas${TAB}ssh
+")
+assert_equal "the row for the rest opens the others" "$out" "nas"
+others=$(sed -n '/^--$/,$p' "$LOG/menus")
+assert_contains "where a machine not set up yet is offered" "$others" "${GLYPH}${TAB}desk${TAB}tailnet"
+assert_lacks "and the set-up ones are not offered again" "$others" "${TAB}laptop${TAB}"
+assert_lacks "nor the row for the rest" "$others" "Other machines"
+
+pick "Other machines${TAB}13 more
+
+" >/dev/null
+assert_equal "closing the second menu picks nothing" "$?" "1"
+
+printf 'attic-box\ngone\n' >"$state/known"
+pick >/dev/null
+assert_contains "with no set-up machine online, all are offered at once" "$(cat "$LOG/menus")" "${GLYPH}${TAB}gw-b${TAB}ssh"
+assert_lacks "and no row for the rest" "$(cat "$LOG/menus")" "Other machines"
+assert_lacks "an offline machine stays hidden though it was set up" "$(cat "$LOG/menus")" "attic"
+
+rm "$state/known"
+echo "server" >"$state/last"
+pick >/dev/null
+assert_equal "the machine reached last counts as set up" "$(sed -n 2p "$LOG/menus")/$(sed -n 3p "$LOG/menus")" \
+  "${GLYPH}${TAB}server${TAB}ssh/${OTHER}${TAB}Other machines${TAB}14 more"
+rm "$state/last"
+
+list >"$WORK/all"
+cut -f1 "$WORK/all" >"$state/known"
+pick >/dev/null
+assert_lacks "with every machine set up there is no row for the rest" "$(cat "$LOG/menus")" "Other machines"
+rm "$state/known"
 
 list "" --bogus >/dev/null 2>&1
 assert_equal "an unknown option is refused" "$?" "2"

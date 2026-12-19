@@ -15,9 +15,14 @@ direction Gliff cannot do by itself (sending a screen *to* another machine).
 | `omarchy-screen extend [machine]` | That machine's display becomes one more monitor of this desktop. Run it again to give it back. |
 | `omarchy-screen present [machine]` | This screen is shown, fullscreen, on that machine's display. Run it again to stop. |
 
-Leave the machine out and a menu asks which one. The same three are in the
-Omarchy menu under **Trigger > Share > Screen**. The rows hide once Omarchy
-ships its own `omarchy-screen-control`, and never replace Omarchy's rows.
+Leave the machine out and a menu asks which one. **Screen Control** in the app
+launcher opens that menu for `control`, and all three are in the Omarchy menu
+under **Trigger > Share > Screen**. The rows hide once Omarchy ships its own
+`omarchy-screen-control`, and never replace Omarchy's rows.
+
+The menu offers the machines you have reached before that are online now, with
+a last row for the others. Pick a new machine there once and it joins the
+short list.
 
 The rule for all three: you act from the machine you are at, and `machine` is
 the other one. Only this machine connects out, over SSH. The other one never
@@ -33,10 +38,12 @@ cd omarchy-screen-share
 ./install.sh
 ```
 
-That copies seven commands to `~/.local/bin` and adds the menu rows, between two
+That copies seven commands to `~/.local/bin`, adds the menu rows, between two
 marker lines, to `~/.config/omarchy/extensions/omarchy-menu.jsonc` (a backup is
-kept beside it). `./install.sh --check` shows what is missing, `--dry-run` what
-would change, and `./uninstall.sh` takes out exactly what was put in.
+kept beside it), and puts Screen Control in the app launcher
+(`~/.local/share/applications/omarchy-screen-control.desktop`).
+`./install.sh --check` shows what is missing, `--dry-run` what would change,
+and `./uninstall.sh` takes out exactly what was put in.
 
 The machine you connect *to* needs nothing from this kit: only Omarchy with
 Gliff, which it has.
@@ -82,9 +89,10 @@ screen and unlock it there, as Gliff describes.
   open there. You are told when it is locked.
 - The far machine stays awake while it shows your screen, and Omarchy's red
   remote-session mark is lit on the machine being shown.
-- The picker lists every Linux machine it knows of, Omarchy or not. One
-  without Gliff, or that does not accept your key, is refused with a message
-  that says which.
+- Behind its last row, the picker lists every Linux machine it knows of,
+  Omarchy or not. One without Gliff, or that does not accept your key, is
+  refused with a message that says which. The machines reached before are
+  listed in `~/.local/state/omarchy/screen/known`; take a line out to forget one.
 - A machine cannot show a screen on one it is already controlling in a window:
   the two would end up inside each other.
 - **Very old Intel graphics cannot serve a big screen.** A 2012 MacBook Air

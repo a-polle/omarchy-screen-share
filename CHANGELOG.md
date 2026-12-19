@@ -3,7 +3,11 @@
 ## 0.1.1 (unreleased)
 
 - Reuse static SSH routes between picker calls. Peer availability stays live.
-
+- **Screen Control** in the app launcher opens the machine picker for
+  `control`. Run `./install.sh` again to add it.
+- The picker offers the machines reached before that are online now, and keeps
+  the others behind a last row, **Other machines**.
+- `install.sh` no longer leaves temporary files behind in `/tmp`.
 - A new host key is trusted without asking only for a peer of the tailnet
   Tailscale is connected to, not for any address in Tailscale's range.
 - `control --private` no longer reuses a mirrored window of the same machine,

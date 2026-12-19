@@ -10,11 +10,14 @@
 # ssh name, and is left out while Tailscale says it is offline. The machine
 # that was reached last comes first.
 #
-# --pick shows the list in the menu and prints the name chosen.
+# --pick shows the list in the menu and prints the name chosen. Machines a
+# screen was shared with before come alone, with a row that opens the others.
 
 set -uo pipefail
+shopt -u patsub_replacement 2>/dev/null || true
 
 GLYPH=$'\U000f0379'
+OTHER_GLYPH=$'\U000f01d8'
 SSH_CONFIG="${OMARCHY_SCREEN_SSH_CONFIG:-$HOME/.ssh/config}"
 STATE="${XDG_STATE_HOME:-$HOME/.local/state}/omarchy/screen"
 
@@ -25,13 +28,19 @@ valid_machine() {
   [[ -n $1 && $1 != -* && $1 =~ ^[A-Za-z0-9._:@%+~-]+$ ]]
 }
 
-# A catalog string, or the English one on an Omarchy whose catalog does not have
-# the key yet (omarchy-i18n then prints the key itself).
+# A catalog string with %1-style holes filled, or the English one on an Omarchy
+# whose catalog does not have the key yet (omarchy-i18n then prints the key).
 text() {
-  local key="$1" english="$2" out
-  out=$(omarchy-i18n "$key" 2>/dev/null) || out=""
+  local key="$1" english="$2" out arg index=1
+  shift 2
+
+  out=$(omarchy-i18n "$key" "$@" 2>/dev/null) || out=""
   if [[ -z $out || $out == "$key" ]]; then
     out="$english"
+    for arg in "$@"; do
+      out="${out//%$index/$arg}"
+      index=$((index + 1))
+    done
   fi
   printf '%s' "$out"
 }
@@ -285,13 +294,37 @@ list_machines() {
     END { printf "%s", rest }'
 }
 
+# The machines a screen was shared with before: those are set up.
+known_machines() {
+  [[ -r $STATE/known ]] && cat "$STATE/known"
+  [[ -r $STATE/last ]] && head -n 1 "$STATE/last"
+  return 0
+}
+
+# Offers the machines that are set up and can be reached now. A last row opens
+# the others, which is where a machine is chosen the first time. With none set
+# up yet, all of them are offered at once.
 pick_machine() {
-  local prompt="$1" name source choice options=()
+  local prompt="$1" name source choice other more options=() rest=()
+  local -A known=()
+
+  while IFS= read -r name; do
+    [[ -n $name ]] && known[$name]=1
+  done < <(known_machines)
 
   while IFS=$'\t' read -r name source; do
     [[ -n $name ]] || continue
-    options+=("$GLYPH"$'\t'"$name"$'\t'"$source")
+    if [[ -n ${known[$name]:-} ]]; then
+      options+=("$GLYPH"$'\t'"$name"$'\t'"$source")
+    else
+      rest+=("$GLYPH"$'\t'"$name"$'\t'"$source")
+    fi
   done < <(list_machines)
+
+  if (( ${#options[@]} == 0 )); then
+    options=("${rest[@]}")
+    rest=()
+  fi
 
   if (( ${#options[@]} == 0 )); then
     omarchy-notification-send -g "$GLYPH" "$(text screen.noMachines "No machines to share a screen with")" \
@@ -299,7 +332,18 @@ pick_machine() {
     exit 1
   fi
 
+  # The menu gives back label and subtext. A machine's subtext is where it was
+  # found, so this row's count can never be mistaken for one.
+  if (( ${#rest[@]} > 0 )); then
+    other=$(text screen.otherMachines "Other machines")
+    more=$(text screen.otherMachinesCount "%1 more" "${#rest[@]}")
+    options+=("$OTHER_GLYPH"$'\t'"$other"$'\t'"$more")
+  fi
+
   choice=$(omarchy-menu-select "$prompt" "${options[@]}") || exit 1
+  if (( ${#rest[@]} > 0 )) && [[ $choice == "$other"$'\t'"$more" ]]; then
+    choice=$(omarchy-menu-select "$prompt" "${rest[@]}") || exit 1
+  fi
   [[ -n $choice ]] || exit 1
   printf '%s\n' "${choice%%$'\t'*}"
 }
