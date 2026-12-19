@@ -141,6 +141,24 @@ low_bandwidth() {
   (( far > here ))
 }
 
+# Gliff reopens every machine that was open when it last closed (gliff#149),
+# and each one keeps streaming in its tab: opening one machine also streamed
+# another's screen in the background. So the window for one machine gets a
+# config of its own, kept between runs: the real config by symlinks, with
+# gliff/ apart. It then only ever reopens that machine.
+gliff_config() {
+  local machine="$1" real dir entry
+  real="${XDG_CONFIG_HOME:-$HOME/.config}"
+  dir="${XDG_STATE_HOME:-$HOME/.local/state}/omarchy/screen/gliff/m-$machine/config"
+  mkdir -p -- "$dir" || return 1
+  find "$dir" -mindepth 1 -maxdepth 1 -type l -delete || return 1
+  for entry in "$real"/* "$real"/.[!.]*; do
+    [[ -e $entry && $(basename -- "$entry") != gliff ]] || continue
+    ln -s -- "$entry" "$dir/" || return 1
+  done
+  printf '%s' "$dir"
+}
+
 make_fullscreen() {
   local address="$1"
   # Nobody types on a machine that is being a screen: keep it awake.
@@ -190,11 +208,17 @@ else
     args+=(--server-bin "gliff-server --low-bandwidth")
   fi
 
+  cmd=(gliff "${args[@]}" -- "$machine")
+  if config=$(gliff_config "$machine"); then
+    # env execs Gliff, so the window's pid is still Gliff's.
+    cmd=(env "XDG_CONFIG_HOME=$config" "${cmd[@]}")
+  fi
+
   # omarchy-launch-app arrived after Omarchy 4.6.
   if omarchy-cmd-present omarchy-launch-app; then
-    omarchy-launch-app -- gliff "${args[@]}" -- "$machine"
+    omarchy-launch-app -- "${cmd[@]}"
   else
-    setsid -f uwsm-app -- gliff "${args[@]}" -- "$machine" >/dev/null 2>&1
+    setsid -f uwsm-app -- "${cmd[@]}" >/dev/null 2>&1
   fi
 
   if (( fullscreen )); then

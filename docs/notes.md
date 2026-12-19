@@ -77,6 +77,11 @@ here answers `-G` with nothing and exits, and relays only on the second call.
 every machine that was open before, as private screens. It is therefore given
 an `XDG_CONFIG_HOME` that mirrors the real one, by symlinks, without `gliff/`.
 The theme is unaffected: Gliff reads it from `~/.local/state/omarchy`.
+`control` has the same problem in a quieter form: every reopened tab keeps
+streaming in the background. Opening a Mac mini from the café also streamed
+the laptop's 2520x1680 screen over the same Wi-Fi. So each machine's window gets a config
+directory of its own under `~/.local/state/omarchy/screen/gliff/`, kept
+between runs, and only ever reopens that machine.
 
 **A second `gliff <host>` is a second session.** Gliff does not hand a host to
 a running instance, so `control` looks for a window that already shows the
